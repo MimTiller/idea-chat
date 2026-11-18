@@ -34,6 +34,7 @@ members = [
     "crates/call-rate",
     "crates/quic-call",
     # Idea Chat: the app (see crates/chat/README.md).
+    "crates/permissions",
     "crates/chat-model",
     "crates/chat-keys",
     "crates/chat-db",

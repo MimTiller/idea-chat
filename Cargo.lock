@@ -1461,7 +1461,7 @@ dependencies = [
  "idealyst",
  "js-sys",
  "media-stream",
- "permissions",
+ "permissions 3.0.0",
  "runtime-core",
  "runtime-scene",
  "runtime-vocabulary",
@@ -1486,7 +1486,7 @@ dependencies = [
  "ndk-context",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
- "permissions",
+ "permissions 3.0.0",
  "thiserror 2.0.21",
  "web-glue",
  "windows",
@@ -4818,7 +4818,7 @@ dependencies = [
 
 [[package]]
 name = "media-stream"
-version = "1.8.1"
+version = "1.10.0"
 dependencies = [
  "futures-channel",
  "runtime-tls",
@@ -5725,6 +5725,10 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "permissions"
+version = "0.1.0"
+
+[[package]]
+name = "permissions"
 version = "3.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
 checksum = "c45b1bbe7ab3553288130c6b33e41a7b56eb7570313e4879db4daf5c6ff78f05"
@@ -6346,7 +6350,7 @@ dependencies = [
 
 [[package]]
 name = "random"
-version = "1.0.0"
+version = "6.0.0"
 dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
@@ -6764,7 +6768,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-tls"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "runtime-vocabulary"
@@ -9247,7 +9251,7 @@ dependencies = [
 
 [[package]]
 name = "web-glue"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "wasm-bindgen",
 ]

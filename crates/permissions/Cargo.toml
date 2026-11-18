@@ -1,0 +1,6 @@
+[package]
+name = "permissions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The permission vocabulary Idea Chat's chat tier rules and Sigil's group policy share: one `Permission` enum, its bit numbering inside a u64 set, and the pure set algebra over it. Zero dependencies and platform-free, so it is the same code in the wasm client, a native client and the server — and sigil depends on it too."
