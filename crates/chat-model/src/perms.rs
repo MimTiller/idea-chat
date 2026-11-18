@@ -11,7 +11,12 @@
 //! The masks spell themselves with [`Permission::bit`], so a channel open to
 //! everyone carries `0` and one open to admins carries [`ADMIN`].
 
-use crate::{Channel, ChannelKind, Id, PermissionSet, Space};
+use crate::{Channel, ChannelKind, Id, Space};
+
+pub use permissions::{
+    ALL, ADMIN, EVERYONE, DEFAULT_EVERYONE, Permission, PermissionSet,
+    covers, expand, has, union,
+};
 
 /// What someone may do in a channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,152 +40,6 @@ impl Access {
     pub fn can_post(self) -> bool {
         self == Access::Full
     }
-}
-
-/// One thing a role may allow in a space. A role's set of these is a bitset
-/// (`Permission::bit` selects its bit); a member's effective set is the
-/// union of the permissions of the roles they hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Permission {
-    // ---- messages ----
-    /// Read a space channel at all.
-    ViewChannel,
-    /// Post in a channel.
-    SendMessage,
-    /// Change one of their own messages.
-    EditOwnMessage,
-    /// Delete one of their own messages.
-    DeleteOwnMessage,
-    /// Delete someone else's message.
-    DeleteOthersMessage,
-    /// Pin and unpin messages.
-    ManagePins,
-    /// React to messages.
-    AddReaction,
-    /// Address a message to the whole space.
-    MentionEveryone,
-    /// Upload an attachment alongside a message.
-    AttachFile,
-    /// Post a link that the reader expands.
-    EmbedLink,
-    // ---- voice ----
-    /// Join a voice channel's call.
-    VoiceConnect,
-    /// Unmute their microphone.
-    VoiceSpeak,
-    /// Use a camera.
-    VoiceVideo,
-    /// Share a screen.
-    VoiceShareScreen,
-    /// Mute or deafen someone else for the length of the call.
-    VoiceForceMute,
-    /// Move someone between calls.
-    VoiceMoveMember,
-    // ---- channels ----
-    /// Create, delete and arrange channels.
-    ManageChannels,
-    /// Set who may see and post in a channel.
-    ManageChannelRoles,
-    /// Create and revoke invites.
-    ManageInvites,
-    // ---- space ----
-    /// Create, rename and delete roles.
-    ManageRoles,
-    /// Remove members from the space.
-    ManageMembers,
-    /// Ban members so they cannot rejoin until unbanned.
-    BanMembers,
-    /// Time members out so they cannot send or speak until it expires.
-    TimeoutMembers,
-    /// Change the space's own settings.
-    ManageSpaceSettings,
-    /// Every permission. A role with this bit is an admin whatever else it
-    /// carries.
-    IsAdmin,
-}
-
-impl Permission {
-    /// Its bit in a role's permission set.
-    pub const fn bit(self) -> u64 {
-        1 << match self {
-            Permission::ViewChannel => 0,
-            Permission::SendMessage => 1,
-            Permission::EditOwnMessage => 2,
-            Permission::DeleteOwnMessage => 3,
-            Permission::DeleteOthersMessage => 4,
-            Permission::ManagePins => 5,
-            Permission::AddReaction => 6,
-            Permission::MentionEveryone => 7,
-            Permission::AttachFile => 8,
-            Permission::EmbedLink => 9,
-            Permission::VoiceConnect => 10,
-            Permission::VoiceSpeak => 11,
-            Permission::VoiceVideo => 12,
-            Permission::VoiceShareScreen => 13,
-            Permission::VoiceForceMute => 14,
-            Permission::VoiceMoveMember => 15,
-            Permission::ManageChannels => 16,
-            Permission::ManageChannelRoles => 17,
-            Permission::ManageInvites => 18,
-            Permission::ManageRoles => 19,
-            Permission::ManageMembers => 20,
-            Permission::ManageSpaceSettings => 21,
-            Permission::BanMembers => 22,
-            Permission::TimeoutMembers => 23,
-            Permission::IsAdmin => 63,
-        }
-    }
-}
-
-/// Every permission: what the owner holds, and what a role tagged admin
-/// expands to.
-pub const ALL: u64 = (1u64 << 63) | ((1u64 << 24) - 1);
-
-/// The admin tag alone: what a channel asks of its admins, and what a
-/// permission set must cover to count as an admin (for the roster).
-pub const ADMIN: u64 = Permission::IsAdmin.bit();
-
-/// The empty mask: what a channel asks of everyone in the space.
-pub const EVERYONE: u64 = 0;
-
-/// The default everyone baseline a new space seeds: see, post, own-message
-/// edits and deletes, react, attach, embed, and the self-service voice acts.
-/// It stops where the acts on other people and on the space begin.
-pub const DEFAULT_EVERYONE: u64 =
-    Permission::ViewChannel.bit()
-    | Permission::SendMessage.bit()
-    | Permission::EditOwnMessage.bit()
-    | Permission::DeleteOwnMessage.bit()
-    | Permission::AddReaction.bit()
-    | Permission::AttachFile.bit()
-    | Permission::EmbedLink.bit()
-    | Permission::VoiceConnect.bit()
-    | Permission::VoiceSpeak.bit()
-    | Permission::VoiceVideo.bit()
-    | Permission::VoiceShareScreen.bit();
-
-/// Expand a permission set: a set carrying the admin tag carries all.
-pub fn expand(permissions: u64) -> u64 {
-    if permissions & ADMIN != 0 {
-        ALL
-    } else {
-        permissions
-    }
-}
-
-/// The union of two permission sets, with the admin tag expanded.
-pub fn union(a: u64, b: u64) -> u64 {
-    expand(a | b)
-}
-
-/// Whether a permission set allows `what`. An admin tag allows everything.
-pub fn has(permissions: u64, what: Permission) -> bool {
-    covers(permissions, what.bit())
-}
-
-/// A set is allowed where it covers every bit of a required mask.
-pub fn covers(permissions: u64, required: u64) -> bool {
-    permissions & required == required
 }
 
 /// A space's role's permission set; empty when the member points at a role
@@ -669,21 +528,6 @@ mod tests {
         raised.everyone = DEFAULT_EVERYONE | Permission::ManageMembers.bit();
         assert!(!has(effective(&base, id(2)).unwrap_or(EVERYONE), Permission::ManageMembers));
         assert!(has(effective(&raised, id(2)).unwrap_or(EVERYONE), Permission::ManageMembers));
-    }
-
-    #[test]
-    fn the_new_bits_stay_inside_all() {
-        assert_eq!(
-            Permission::BanMembers.bit() | Permission::TimeoutMembers.bit() | Permission::IsAdmin.bit() | (1u64 << 22) - 1,
-            ALL,
-            "the ban and timeout bits sit in the space and ALL covers exactly the defined bits",
-        );
-        for p in [Permission::BanMembers, Permission::TimeoutMembers] {
-            assert!((ALL & p.bit()) == p.bit(), "ALL holds every defined bit");
-        }
-        for unused in 24..63 {
-            assert_eq!(ALL & (1u64 << unused), 0, "no invented bit slipped into ALL");
-        }
     }
 
     #[test]

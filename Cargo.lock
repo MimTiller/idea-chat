@@ -1689,6 +1689,7 @@ name = "chat-model"
 version = "0.1.0"
 dependencies = [
  "idea-state",
+ "permissions 0.1.0",
  "serde",
  "serde_json",
  "uuid",

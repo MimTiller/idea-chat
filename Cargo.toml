@@ -76,6 +76,7 @@ call-session = { path = "crates/call-session" }
 call-e2ee   = { path = "crates/call-e2ee" }
 call-rate   = { path = "crates/call-rate" }
 chat-model  = { path = "crates/chat-model" }
+permissions = { path = "crates/permissions" }
 chat-keys   = { path = "crates/chat-keys" }
 chat-db     = { path = "crates/chat-db" }
 chat-api    = { path = "crates/chat-api" }
