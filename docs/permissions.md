@@ -18,7 +18,9 @@ from, at commit `ca96ac0`.
   only ever act on those strictly below you.
 - A channel can **widen or cut** a role's powers just there (per-channel overwrites),
   and can still ask for permission bits through its `view` and `post` masks.
-- All the rules live in one module, `chat-model/src/perms.rs`. The server decides
+- The names, bits and masks live in `permissions/src/lib.rs`; all the rules live in
+  one module, `chat-model/src/perms.rs` (re-exporting the vocabulary), so call sites
+  name `chat-model::perms::` either way. The server decides
   with them; the client calls the same functions to decide what to offer, so a
   button the server would refuse is not drawn.
 
@@ -59,7 +61,7 @@ only through roles.
 
 ## Permissions
 
-24 functional permissions, bits 0 to 23 (`perms.rs::Permission`), plus the
+24 functional permissions, bits 0 to 23 (`permissions/src/lib.rs::Permission`), plus the
 `IsAdmin` tag at bit 63, which expands to all of them (`perms::expand`; `perms::ALL`
 is exactly the defined bits, asserted in tests). "Enforced at" lists the production
 call sites outside `perms.rs`.
@@ -183,6 +185,7 @@ the baseline or overwrites, or to ban or time out**.
 
 ## Tests
 
+- `permissions`: the vocabulary's own asserts (the bits and `perms::ALL`).
 - `chat-model`: unit tests in `perms.rs` for every rule.
 - `chat-api/tests/roles_verbs.rs`, `baseline_overwrites.rs`, `delivery.rs`: the rules and the
   delivery decisions over spaces built in memory. They check the rules, not the HTTP handlers.
