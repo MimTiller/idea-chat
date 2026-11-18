@@ -42,10 +42,37 @@ impl Access {
     }
 }
 
+/// A space is a role table: its owner, its baseline, the roles each member
+/// holds, and a role's permissions and position. The rank-ladder and role
+/// rules run over this view.
+impl permissions::roles::RoleTable for Space {
+    type Key = Id;
+
+    fn owns(&self, user: &Id) -> bool {
+        self.owner == *user
+    }
+
+    fn everyone(&self) -> PermissionSet {
+        self.everyone
+    }
+
+    fn roles_held(&self, user: &Id) -> Option<Vec<Id>> {
+        self.members.get(user).map(|member| member.roles.clone())
+    }
+
+    fn role_permissions(&self, role: &Id) -> PermissionSet {
+        self.roles.get(role).map(|r| r.permissions).unwrap_or(0)
+    }
+
+    fn role_position(&self, role: &Id) -> Option<i32> {
+        self.roles.get(role).map(|r| r.position)
+    }
+}
+
 /// A space's role's permission set; empty when the member points at a role
 /// the space no longer has.
 pub fn role_permissions(space: &Space, role: Id) -> u64 {
-    space.roles.get(&role).map(|r| r.permissions).unwrap_or(0)
+    permissions::roles::role_permissions(space, &role)
 }
 
 /// What `user` may do in `space`: the space's baseline, then the union of the
@@ -53,16 +80,12 @@ pub fn role_permissions(space: &Space, role: Id) -> u64 {
 /// roles they carry, so no role can take their control away. `None` for
 /// someone who is not in the space.
 pub fn effective(space: &Space, user: Id) -> Option<u64> {
-    let Some(member) = space.members.get(&user) else { return None };
-    if user == space.owner {
-        return Some(ALL);
-    }
-    Some(member.roles.iter().fold(space.everyone, |acc, role| union(acc, role_permissions(space, *role))))
+    permissions::roles::effective(space, &user)
 }
 
 /// Whether `user` may do `what` in `space`.
 pub fn can(space: &Space, user: Id, what: Permission) -> bool {
-    effective(space, user).is_some_and(|permissions| has(permissions, what))
+    permissions::roles::can(space, &user, what)
 }
 
 /// What `user` may do in `channel`, given the space it is in (if any).
@@ -126,11 +149,7 @@ pub fn rides_own_topic(channel: &Channel, everyone: u64) -> bool {
 /// lower `position` is more senior — or `None` for a member holding no roles,
 /// who sits at the bottom of the ladder.
 pub fn top_position(space: &Space, user: Id) -> Option<i32> {
-    space.members.get(&user).and_then(|m|
-        m.roles
-            .iter()
-            .filter_map(|r| space.roles.get(r).map(|role| role.position))
-            .min())
+    permissions::roles::top_position(space, &user)
 }
 
 /// Removing someone from a space: the [`Permission::ManageMembers`] bit buys
@@ -139,10 +158,7 @@ pub fn top_position(space: &Space, user: Id) -> Option<i32> {
 /// and the owner is never a target — ownership is transferred, not revoked, so
 /// no role can demote them.
 pub fn can_moderate(space: &Space, actor: Id, target: Id) -> bool {
-    space.members.contains_key(&target)
-        && target != space.owner
-        && (actor == space.owner
-            || can(space, actor, Permission::ManageMembers) && reaches(space, actor, target))
+    permissions::roles::can_moderate(space, &actor, &target)
 }
 
 /// Whether `actor` sits strictly above `target`, so the target is their
@@ -150,12 +166,7 @@ pub fn can_moderate(space: &Space, actor: Id, target: Id) -> bool {
 /// whose top role is junior to their own and those with no roles, and a
 /// member with no roles reaches nobody. Peers never reach each other.
 pub fn reaches(space: &Space, actor: Id, target: Id) -> bool {
-    actor == space.owner
-        || match (top_position(space, actor), top_position(space, target)) {
-            (Some(a), Some(t)) => t > a,
-            (Some(_), None) => true,
-            (None, _) => false,
-        }
+    permissions::roles::reaches(space, &actor, &target)
 }
 
 /// Giving someone a role: [`Permission::ManageRoles`] buys it (the owner
@@ -163,10 +174,7 @@ pub fn reaches(space: &Space, actor: Id, target: Id) -> bool {
 /// cannot hand out power they do not have. The target is the same one a
 /// moderation act may touch: never the owner.
 pub fn can_grant(space: &Space, actor: Id, target: Id, to: Id) -> bool {
-    can_moderate(space, actor, target)
-        && can(space, actor, Permission::ManageRoles)
-        && covers(effective(space, actor).unwrap_or(0), role_permissions(space, to))
-        && space.roles.get(&to).is_some_and(|role| reaches_role(space, actor, role.position))
+    permissions::roles::can_grant(space, &actor, &target, &to)
 }
 
 /// Setting several roles at once: the actor may moderate the target and
@@ -174,51 +182,40 @@ pub fn can_grant(space: &Space, actor: Id, target: Id, to: Id) -> bool {
 /// handed out passes [`can_grant`], so a batch cannot smuggle in power the
 /// actor does not have.
 pub fn can_set_roles(space: &Space, actor: Id, target: Id, roles: &[Id]) -> bool {
-    can_moderate(space, actor, target)
-        && can(space, actor, Permission::ManageRoles)
-        && roles.iter().all(|to| can_grant(space, actor, target, *to))
+    permissions::roles::can_set_roles(space, &actor, &target, roles)
 }
 
 /// Creating a role: [`Permission::ManageRoles`] buys it (the owner always
 /// may), and the role cannot carry power the actor does not hold. A new role
 /// sits at the bottom of the ladder, so hierarchy never blocks creating one.
 pub fn can_author_role(space: &Space, actor: Id, permissions: PermissionSet) -> bool {
-    can(space, actor, Permission::ManageRoles)
-        && covers(effective(space, actor).unwrap_or(0), expand(permissions))
+    permissions::roles::can_author_role(space, &actor, permissions)
 }
 
 /// Whether `actor` may touch a role at `position`: the owner is exempt, and a
 /// member reaches only roles strictly junior to their own top role.
 pub fn reaches_role(space: &Space, actor: Id, position: i32) -> bool {
-    actor == space.owner
-        || top_position(space, actor).is_some_and(|top| position > top)
+    permissions::roles::reaches_role(space, &actor, position)
 }
 
 /// Editing or deleting the role `role`: [`Permission::ManageRoles`] buys it
 /// (the owner always may), and the role sits at or below the actor's own rank.
 pub fn can_edit_role(space: &Space, actor: Id, role: Id) -> bool {
-    can(space, actor, Permission::ManageRoles)
-        && reaches_role(space, actor, space.roles.get(&role).map(|r| r.position).unwrap_or(0))
+    permissions::roles::can_edit_role(space, &actor, &role)
 }
 
 /// Banning someone: their space role's [`Permission::BanMembers`] bit buys
 /// it (the owner always may) and only below their own rank, like any
 /// other act on a member. Never the owner — they are moved by transfer.
 pub fn can_ban(space: &Space, actor: Id, target: Id) -> bool {
-    space.members.contains_key(&target)
-        && target != space.owner
-        && (actor == space.owner
-            || (can(space, actor, Permission::BanMembers) && reaches(space, actor, target)))
+    permissions::roles::can_ban(space, &actor, &target)
 }
 
 /// Timing someone out: their space role's [`Permission::TimeoutMembers`] bit
 /// buys it (the owner always may), below their own rank. The target
 /// must be a member, and never the owner.
 pub fn can_timeout(space: &Space, actor: Id, target: Id) -> bool {
-    space.members.contains_key(&target)
-        && target != space.owner
-        && (actor == space.owner
-            || (can(space, actor, Permission::TimeoutMembers) && reaches(space, actor, target)))
+    permissions::roles::can_timeout(space, &actor, &target)
 }
 
 /// Whether `user` may manage a space's settings through an optional space.
@@ -254,9 +251,7 @@ pub fn takes_overwrites(channel: &Channel, space: &Space) -> bool {
 /// channel's space.
 pub fn can_set_overwrite(space: &Space, actor: Id, channel: &Channel, role: Id, allow: PermissionSet) -> bool {
     takes_overwrites(channel, space)
-        && (actor == space.owner || can(space, actor, Permission::ManageChannelRoles))
-        && space.roles.get(&role).is_some_and(|r| reaches_role(space, actor, r.position))
-        && covers(effective(space, actor).unwrap_or(0), allow)
+        && permissions::roles::can_set_overwrite(space, &actor, &role, allow)
 }
 
 /// Whether `user` may set who sees and posts in a channel, through an

@@ -129,11 +129,11 @@ pub fn can_grant<T: RoleTable>(
 /// handed out passes [`can_grant`], so a batch cannot smuggle in power the
 /// actor does not have.
 pub fn can_set_roles<T: RoleTable>(
-    table: &T, actor: &T::Key, target: &T::Key, roles: Vec<T::Key>,
+    table: &T, actor: &T::Key, target: &T::Key, roles: &[T::Key],
 ) -> bool {
     can_moderate(table, actor, target)
         && can(table, actor, Permission::ManageRoles)
-        && roles.into_iter().all(|to| can_grant(table, actor, target, &to))
+        && roles.iter().all(|to| can_grant(table, actor, target, to))
 }
 
 /// Creating a role: [`Permission::ManageRoles`] buys it (the owner always
