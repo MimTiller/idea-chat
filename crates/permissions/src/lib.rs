@@ -18,6 +18,10 @@
 /// these.
 pub type PermissionSet = u64;
 
+/// The rank ladder and role rules, run over a read-only [`roles::RoleTable`]
+/// view of a permissioned role table.
+pub mod roles;
+
 /// One thing a role may allow in a space. A role's set of these is a bitset
 /// (`Permission::bit` selects its bit); a member's effective set is the
 /// union of the permissions of the roles they hold.
