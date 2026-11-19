@@ -7,8 +7,17 @@
 //! without reading anything. Members check every commit against the policy
 //! of the epoch it applies to ([`Policy::check`]); one that fails never
 //! becomes an epoch.
+//!
+//! Two shapes live here. [`Policy`] is today's role-set tables — every
+//! caller, and [`Policy::check`], still speak it. [`PolicyV2`] is the named-role
+//! schema of spec §9; its `encode` writes a version-`2` tag, and [`Policy::decode`]
+//! reads either tag: a v2 buffer decodes through the bridge constructor
+//! [`PolicyV2::from_v2`] back into the role-set shape, so the old gates still
+//! judge it until the enforcement rewrite lands.
 
 use std::collections::BTreeMap;
+
+use permissions::{Permission, PermissionSet, ALL, has};
 
 use crate::service::ServiceId;
 use crate::wire::{Reader, Writer};
@@ -187,7 +196,16 @@ impl Policy {
         w.finish()
     }
 
+    /// Read either tag. The old layout (version 1) has no tag byte and its
+    /// first byte — a `u32` role count — is never 2, so a leading `2`
+    /// distinguishes a version-`2` (spec §9) buffer, which decodes into the
+    /// named-role shape and then through the bridge back into this role-set
+    /// shape, so `check` keeps behaving as it does today.
     pub fn decode(bytes: &[u8]) -> Result<Policy> {
+        if !bytes.is_empty() && bytes[0] == 2 {
+            let v2 = PolicyV2::decode(bytes)?;
+            return Ok(v2.from_v2());
+        }
         let mut r = Reader::new(bytes, "policy");
         let roles_mask = |m: u8| if m & !Roles::ALL.0 == 0 { Ok(Roles(m)) } else { Err(Error::Malformed("roles")) };
         let nonzero = |v: u32| (v != 0).then_some(v);
@@ -221,6 +239,364 @@ impl Policy {
         r.done()?;
         Ok(Policy { roles, may_add, may_remove, may_change_policy, services })
     }
+}
+
+// === The version-2 schema (docs/e2ee-protocol.md §9) ===
+
+/// A role's rank position as it goes on the wire: an `i32` biased into a
+/// `u32` by 2^31, so a position keeps the same value chat-model carries
+/// (its `Role.position` is an `i32`).
+type WirePosition = u32;
+
+/// Bias a position into its wire form.
+pub fn to_wire(position: i32) -> WirePosition {
+    position as u32 ^ 0x8000_0000
+}
+
+/// Read a biased position back.
+pub fn from_wire(w: WirePosition) -> i32 {
+    (w ^ 0x8000_0000) as i32
+}
+
+/// A named role: what it grants and where it sits on the ladder (a lower
+/// position is more senior, as the `permissions` crate's rules read it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleV2 {
+    pub permissions: PermissionSet,
+    pub position: i32,
+}
+
+/// What a v2 service allows and where it narrows the table per role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceV2 {
+    pub history: History,
+    pub rotate_every: Option<u32>,
+    pub checkpoint_every: Option<u32>,
+    /// When a checkpoint counts as trusted: this many people, or any holder
+    /// of one of these roles.
+    pub trust_people: u8,
+    pub trust_or_any_of: Vec<String>,
+    /// Per-role overrides of the effective set, `(base | allow) & !deny`,
+    /// like a chat channel's overwrites.
+    pub overwrites: BTreeMap<String, Overwrite>,
+}
+
+impl Default for ServiceV2 {
+    fn default() -> Self {
+        ServiceV2 {
+            history: History::Full,
+            rotate_every: None,
+            checkpoint_every: None,
+            trust_people: 2,
+            trust_or_any_of: Vec::from(["Moderator".into()]),
+            overwrites: BTreeMap::new(),
+        }
+    }
+}
+
+/// One role's overwrite on a service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overwrite {
+    pub allow: PermissionSet,
+    pub deny: PermissionSet,
+}
+
+/// The named-role policy of §9: the owner outside the table, a baseline,
+/// named roles on a rank ladder, and who holds which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyV2 {
+    pub owner: UserId,
+    /// The baseline every member holds whatever their roles say.
+    pub everyone: PermissionSet,
+    /// Named roles, by name.
+    pub roles: BTreeMap<String, RoleV2>,
+    /// Which roles a user holds; absent means none, the bottom of the
+    /// ladder. The owner holds everything and is never in here as a target.
+    pub assigned: BTreeMap<UserId, Vec<String>>,
+    /// Banned users, with the reason they were banned.
+    pub bans: BTreeMap<UserId, String>,
+    /// Timed-out users, with the unix-seconds expiry.
+    pub timeouts: BTreeMap<UserId, u64>,
+    /// Kept as a fast path: role names whose holders may change this
+    /// table; derivable from the roles' permissions.
+    pub may_change_policy: Vec<String>,
+    pub services: BTreeMap<ServiceId, ServiceV2>,
+}
+
+impl PolicyV2 {
+    /// A group `owner` made, in the v2 shape: no roles yet, and the
+    /// defaults the v1 seeding had — a `Moderator` role (nobody holds it)
+    /// carrying the admin-family bits, and the owner alone changing the
+    /// policy.
+    pub fn new(owner: &str) -> PolicyV2 {
+        PolicyV2 {
+            owner: owner.to_string(),
+            everyone: 0,
+            roles: BTreeMap::from([
+                ("Moderator".into(), RoleV2 {
+                    permissions: Permission::ManageMembers.bit()
+                        | Permission::BanMembers.bit()
+                        | Permission::TimeoutMembers.bit()
+                        | Permission::ManageRoles.bit(),
+                    position: 1,
+                }),
+            ]),
+            assigned: BTreeMap::new(),
+            bans: BTreeMap::new(),
+            timeouts: BTreeMap::new(),
+            may_change_policy: Vec::from(["Moderator".into()]),
+            services: BTreeMap::new(),
+        }
+    }
+
+    pub fn service(&self, id: ServiceId) -> ServiceV2 {
+        self.services.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// Whether every role reference names a role this table has, and whether
+    /// the ladder positions are all distinct.
+    pub fn well_formed(&self) -> bool {
+        self.may_change_policy.iter().all(|r| self.roles.contains_key(r))
+            && self.assigned.values().all(|held| held.iter().all(|r| self.roles.contains_key(r)))
+            && self.services.values().all(|s|
+                s.trust_or_any_of.iter().all(|r| self.roles.contains_key(r))
+                    && s.overwrites.keys().all(|r| self.roles.contains_key(r)))
+            && positions_distinct(self)
+    }
+
+    /// The version-`2` tag, then the §9 layout.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u8(2);
+        w.str(&self.owner);
+        w.u64(self.everyone);
+        w.u16(self.roles.len() as u16);
+        for (name, r) in &self.roles {
+            w.str(name).u64(r.permissions).u32(to_wire(r.position));
+        }
+        w.u16(self.assigned.len() as u16);
+        for (user, held) in &self.assigned {
+            w.str(user);
+            w.u16(held.len() as u16);
+            for role in held {
+                w.str(role);
+            }
+        }
+        w.u16(self.bans.len() as u16);
+        for (user, reason) in &self.bans {
+            w.str(user).str(reason);
+        }
+        w.u16(self.timeouts.len() as u16);
+        for (user, expiry) in &self.timeouts {
+            w.str(user).u64(*expiry);
+        }
+        w.u16(self.may_change_policy.len() as u16);
+        for role in &self.may_change_policy {
+            w.str(role);
+        }
+        w.u16(self.services.len() as u16);
+        for (id, s) in &self.services {
+            w.u16(*id);
+            w.u8(match s.history {
+                History::Full => 0,
+                History::None => 1,
+            });
+            w.u32(s.rotate_every.unwrap_or(0)).u32(s.checkpoint_every.unwrap_or(0));
+            w.u8(s.trust_people);
+            w.u16(s.trust_or_any_of.len() as u16);
+            for role in &s.trust_or_any_of {
+                w.str(role);
+            }
+            w.u16(s.overwrites.len() as u16);
+            for (role, o) in &s.overwrites {
+                w.str(role).u64(o.allow).u64(o.deny);
+            }
+        }
+        w.finish()
+    }
+
+    /// Read the §9 layout. Role references (in `assigned`, `may_change_policy`,
+    /// a service's `or_any_of`/`overwrites`) must name a role this table has,
+    /// permission masks must stay inside the vocabulary, and ladder positions
+    /// must be distinct: each of those is `Malformed`.
+    pub fn decode(bytes: &[u8]) -> Result<PolicyV2> {
+        let mut r = Reader::new(bytes, "policy");
+        match r.u8()? {
+            2 => {}
+            _ => return Err(Error::Malformed("policy version")),
+        }
+        let owner = r.str()?;
+        let everyone = r.u64()?;
+        let mut roles = BTreeMap::new();
+        let mut positions = BTreeMap::new();
+        for _ in 0..r.u16()? {
+            let name = r.str()?;
+            let permissions = r.u64()?;
+            let position = from_wire(r.u32()?);
+            if permissions & !ALL != 0 {
+                return Err(Error::Malformed("role permissions"));
+            }
+            if positions.insert(position, name.clone()).is_some() {
+                return Err(Error::Malformed("position"));
+            }
+            roles.insert(name, RoleV2 { permissions, position });
+        }
+        let mut assigned = BTreeMap::new();
+        for _ in 0..r.u16()? {
+            let user = r.str()?;
+            let mut held = Vec::new();
+            for _ in 0..r.u16()? {
+                let role = r.str()?;
+                if !roles.contains_key(&role) {
+                    return Err(Error::Malformed("assigned role"));
+                }
+                held.push(role);
+            }
+            assigned.insert(user, held);
+        }
+        let mut bans = BTreeMap::new();
+        for _ in 0..r.u16()? {
+            let user = r.str()?;
+            bans.insert(user, r.str()?);
+        }
+        let mut timeouts = BTreeMap::new();
+        for _ in 0..r.u16()? {
+            let user = r.str()?;
+            timeouts.insert(user, r.u64()?);
+        }
+        let mut may_change_policy = Vec::new();
+        for _ in 0..r.u16()? {
+            let role = r.str()?;
+            if !roles.contains_key(&role) {
+                return Err(Error::Malformed("may_change_policy role"));
+            }
+            may_change_policy.push(role);
+        }
+        let mut services = BTreeMap::new();
+        for _ in 0..r.u16()? {
+            let id = r.u16()?;
+            let history = match r.u8()? {
+                0 => History::Full,
+                1 => History::None,
+                _ => return Err(Error::Malformed("history")),
+            };
+            let nonzero = |v: u32| (v != 0).then_some(v);
+            let rotate_every = nonzero(r.u32()?);
+            let checkpoint_every = nonzero(r.u32()?);
+            let trust_people = r.u8()?;
+            let mut trust_or_any_of = Vec::new();
+            for _ in 0..r.u16()? {
+                let role = r.str()?;
+                if !roles.contains_key(&role) {
+                    return Err(Error::Malformed("trust role"));
+                }
+                trust_or_any_of.push(role);
+            }
+            let mut overwrites = BTreeMap::new();
+            for _ in 0..r.u16()? {
+                let role = r.str()?;
+                if !roles.contains_key(&role) {
+                    return Err(Error::Malformed("overwrite role"));
+                }
+                let o = Overwrite { allow: r.u64()?, deny: r.u64()? };
+                overwrites.insert(role, o);
+            }
+            services.insert(id, ServiceV2 {
+                history,
+                rotate_every,
+                checkpoint_every,
+                trust_people,
+                trust_or_any_of,
+                overwrites,
+            });
+        }
+        r.done()?;
+        Ok(PolicyV2 {
+            owner,
+            everyone,
+            roles,
+            assigned,
+            bans,
+            timeouts,
+            may_change_policy,
+            services,
+        })
+    }
+
+    /// The other way: read the named-role tables back as the v1 role-set
+    /// shape, so a version-2 buffer still decodes with the old semantics —
+    /// the owner is `Owner`, holders of a role with the `ManageMembers` bit
+    /// are `Admin`, everyone else is unlisted `Member`. The service rules
+    /// stay empty: the v2 service bridge comes with the enforcement rewrite.
+    pub fn from_v2(&self) -> Policy {
+        let grants_manage = |role: &String| self.roles.get(role).map(|r| has(r.permissions, Permission::ManageMembers)).unwrap_or(false);
+        let moderator_adds = self.roles.values().any(|r| has(r.permissions, Permission::ManageMembers));
+        let everyone_adds = has(self.everyone, Permission::ManageMembers);
+        let mut roles = BTreeMap::new();
+        if !self.owner.is_empty() {
+            roles.insert(self.owner.clone(), Role::Owner);
+        }
+        for (user, held) in &self.assigned {
+            if held.iter().any(|r| grants_manage(r)) {
+                roles.insert(user.clone(), Role::Admin);
+            }
+        }
+        let mut adders = Vec::from([Role::Owner]);
+        if moderator_adds {
+            adders.push(Role::Admin);
+        }
+        if everyone_adds {
+            adders.push(Role::Member);
+        }
+        let mut changers = Vec::from([Role::Owner]);
+        if self.may_change_policy.iter().any(|r| grants_manage(r)) {
+            changers.push(Role::Admin);
+        }
+        Policy {
+            roles,
+            may_add: Roles::of(&adders),
+            may_remove: Roles::of(&adders),
+            may_change_policy: Roles::of(&changers),
+            services: BTreeMap::new(),
+        }
+    }
+}
+
+impl Policy {
+    /// Bridge constructor: the role-set tables of the v1 policy as the
+    /// named-role tables of §9 — `Owner` becomes the owner field, `Admin`
+    /// holders get a `Moderator` role, `Member` is unassigned at the
+    /// everyone baseline. The service rules stay in the v1 shape; the
+    /// service bridge comes with the enforcement rewrite.
+    pub fn to_v2(&self) -> PolicyV2 {
+        let owner = self.roles.iter().find(|(_, r)| **r == Role::Owner).map(|(u, _)| u.clone()).unwrap_or(String::new());
+        let everyone = self.may_add.contains(Role::Member).then_some(Permission::ManageMembers.bit()).unwrap_or(0);
+        PolicyV2 {
+            owner,
+            everyone,
+            roles: BTreeMap::from([
+                ("Moderator".into(), RoleV2 {
+                    permissions: Permission::ManageMembers.bit() | Permission::ManageRoles.bit(),
+                    position: 1,
+                }),
+            ]),
+            assigned: BTreeMap::from_iter(
+                self.roles.iter()
+                    .filter(|(_, r)| **r == Role::Admin)
+                    .map(|(u, _)| (u.clone(), Vec::from(["Moderator".into()])))
+            ),
+            bans: BTreeMap::new(),
+            timeouts: BTreeMap::new(),
+            may_change_policy: self.may_change_policy.contains(Role::Admin).then_some(Vec::from(["Moderator".into()])).unwrap_or(Vec::new()),
+            services: BTreeMap::new(),
+        }
+    }
+}
+
+/// Whether the ladder positions are all distinct (a total order for `reaches`).
+fn positions_distinct(p: &PolicyV2) -> bool {
+    let seen = p.roles.values().map(|r| r.position).collect::<Vec<i32>>();
+    seen.iter().enumerate().all(|(i, v)| seen[(i + 1)..].iter().all(|w| *w != *v))
 }
 
 #[cfg(test)]
@@ -267,5 +643,62 @@ mod tests {
             proposals: vec![("admin@id".into(), Proposal::Add("x@id".into())), ("member@id".into(), Proposal::Add("y@id".into()))],
         };
         assert!(p.check(&c).is_err());
+    }
+
+    #[test]
+    fn wire_positions_round_trip() {
+        for p in [i32::MIN, -1, 0, 1, i32::MAX] {
+            assert_eq!(from_wire(to_wire(p)), p);
+        }
+    }
+
+    #[test]
+    fn v2_round_trips() {
+        // A seeded policy, and one with roles, positions, assignments, bans,
+        // timeouts and per-service overwrites.
+        let plain = PolicyV2::new("alice");
+        assert_eq!(PolicyV2::decode(&plain.encode()).unwrap(), plain);
+
+        let mut rich = PolicyV2::new("alice");
+        rich.roles.insert("Mod".into(), RoleV2 { permissions: Permission::ManageMembers.bit() | Permission::ManageRoles.bit(), position: -5 });
+        rich.assigned.insert("bob".into(), Vec::from(["Moderator".into(), "Mod".into()]));
+        rich.timeouts.insert("bob".into(), 1_700_000_000);
+        rich.bans.insert("zed".into(), "troublemaker".into());
+        rich.services.insert(1, ServiceV2 {
+            history: History::None,
+            checkpoint_every: Some(500),
+            rotate_every: None,
+            trust_people: 3,
+            trust_or_any_of: Vec::from(["Moderator".into()]),
+            overwrites: BTreeMap::from([("Moderator".into(), Overwrite { allow: Permission::ManageRoles.bit(), deny: Permission::TimeoutMembers.bit() })]),
+        });
+        assert_eq!(PolicyV2::decode(&rich.encode()).unwrap(), rich);
+
+        // A version-1 policy goes through the bridge and back.
+        let v1 = Policy::new("alice");
+        assert_eq!(Policy::decode(&v1.to_v2().encode()).unwrap(), v1);
+        let v1_rich = Policy {
+            roles: BTreeMap::from([("alice".into(), Role::Owner), ("bob".into(), Role::Admin)]),
+            may_add: Roles::at_least(Role::Admin),
+            may_remove: Roles::at_least(Role::Admin),
+            may_change_policy: Roles::of(&[Role::Owner]),
+            services: BTreeMap::new(),
+        };
+        assert_eq!(Policy::decode(&v1_rich.to_v2().encode()).unwrap(), v1_rich);
+    }
+
+    #[test]
+    fn decode_refuses_unknown_role_reference() {
+        // `assigned` names a role the table does not have.
+        let mut bad = PolicyV2::new("alice");
+        bad.assigned.insert("bob".into(), Vec::from(["Ghost".into()]));
+        assert_eq!(PolicyV2::decode(&bad.encode()).unwrap_err(), Error::Malformed("assigned role"));
+    }
+
+    #[test]
+    fn decode_refuses_truncated_buffer() {
+        let bytes = PolicyV2::new("alice").encode();
+        let cut = &bytes[..bytes.len() - 3];
+        assert_eq!(PolicyV2::decode(&cut).unwrap_err(), Error::Malformed("policy"));
     }
 }
