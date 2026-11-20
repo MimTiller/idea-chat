@@ -59,7 +59,7 @@ only through roles.
 
 ## Permissions
 
-24 functional permissions, bits 0 to 23 (`perms.rs::Permission`), plus the
+25 functional permissions, bits 0 to 24 (`perms.rs::Permission`), plus the
 `IsAdmin` tag at bit 63, which expands to all of them (`perms::expand`; `perms::ALL`
 is exactly the defined bits, asserted in tests). "Enforced at" lists the production
 call sites outside `perms.rs`.
@@ -90,6 +90,7 @@ call sites outside `perms.rs`.
 | ManageSpaceSettings | 21 | Rename the space, its icon, categories; channel settings and ordering | `spaces.rs::body::manager`, `files.rs::set_space_icon`, `channels.rs` through `perms::manages` |
 | BanMembers | 22 | Ban, and lift a ban | `perms::can_ban` at `ban_member`; `unban_member` needs only the bit |
 | TimeoutMembers | 23 | Time a member out | `perms::can_timeout` at `timeout_member`; the effect is enforced in `send` and `update_call` |
+| ManageExpressions | 24 | Create, rename and delete the space's custom emoji and stickers | `perms::can` in the emoji and sticker verbs (`chat-api/src/spaces.rs`) |
 | IsAdmin | 63 | Everything | `perms::expand`; exempt from channel overwrites; the roster lists tag holders first |
 
 Three bits are defined and deliberately unchecked: `ManagePins`, `VoiceForceMute`
