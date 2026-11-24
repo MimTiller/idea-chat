@@ -188,6 +188,9 @@ pub struct Group {
     seqs: HashMap<ServiceId, u64>,
     /// Whether the pending commit (ours, not yet confirmed) adds anyone.
     pending_adds: bool,
+    /// The last `Change` [`process`](Group::process) judged against the policy.
+    /// Only the tests read it.
+    last_change: Option<Change>,
 }
 
 struct Epoch<'a>(&'a MlsGroup, &'a OpenMlsRustCrypto);
@@ -240,7 +243,7 @@ pub fn describe_commit(
         };
         proposals.push((author, p));
     }
-    Ok(Change { committer: committer.to_string(), proposals })
+    Ok(Change { committer: committer.to_string(), proposals, next: None })
 }
 
 /// A group's services and policy, from its GroupContext extensions.
@@ -288,7 +291,7 @@ impl Group {
     fn start(device: &Device, mls: MlsGroup, creds: &impl Credentials) -> Result<Group> {
         let id: GroupId = mls.group_id().as_slice().try_into().map_err(|_| Error::Malformed("group id"))?;
         let (services, policy) = read_extensions(mls.extensions())?;
-        let mut g = Group { mls, id, services, policy, keys: HashMap::new(), rosters: BTreeMap::new(), seqs: HashMap::new(), pending_adds: false };
+        let mut g = Group { mls, id, services, policy, keys: HashMap::new(), rosters: BTreeMap::new(), seqs: HashMap::new(), pending_adds: false, last_change: None };
         g.entered_epoch(device, creds)?;
         Ok(g)
     }
@@ -370,7 +373,7 @@ impl Group {
             proposals.push((device.user.clone(), Change1::Add(user)));
             kps.push(kp);
         }
-        self.policy.check(&Change { committer: device.user.clone(), proposals })?;
+        self.policy.check(&Change { committer: device.user.clone(), proposals, next: None })?;
         let (commit, welcome, _) = self.mls.add_members(&device.provider, &device.signer, &kps).map_err(mls)?;
         self.pending_adds = true;
         Ok(Commit { commit: commit.tls_serialize_detached().map_err(mls)?, welcome: Some(welcome.tls_serialize_detached().map_err(mls)?) })
@@ -385,7 +388,7 @@ impl Group {
             return Err(Error::NotAllowed("none of them are in the group".into()));
         }
         let proposals = leaves.iter().map(|l| (device.user.clone(), Change1::Remove(roster[&l.u32()].user.clone()))).collect();
-        self.policy.check(&Change { committer: device.user.clone(), proposals })?;
+        self.policy.check(&Change { committer: device.user.clone(), proposals, next: None })?;
         let (commit, welcome, _) = self.mls.remove_members(&device.provider, &device.signer, &leaves).map_err(mls)?;
         self.pending_adds = false;
         Ok(Commit { commit: commit.tls_serialize_detached().map_err(mls)?, welcome: welcome.map(|w| w.tls_serialize_detached()).transpose().map_err(mls)? })
@@ -393,7 +396,7 @@ impl Group {
 
     /// Replace the policy and services table.
     pub fn change(&mut self, device: &Device, services: Services, policy: Policy) -> Result<Commit> {
-        self.policy.check(&Change { committer: device.user.clone(), proposals: vec![(device.user.clone(), Change1::Extensions)] })?;
+        self.policy.check(&Change { committer: device.user.clone(), proposals: vec![(device.user.clone(), Change1::Extensions)], next: Some(policy.clone()) })?;
         let (commit, welcome, _) =
             self.mls.update_group_context_extensions(&device.provider, extensions(&services, &policy)?, &device.signer).map_err(mls)?;
         self.pending_adds = false;
@@ -480,6 +483,14 @@ impl Group {
             }
             ProcessedMessageContent::StagedCommitMessage(staged) => {
                 let change = describe_commit(&author, &staged, |leaf| Ok(self.user_at(epoch, leaf)?.user.clone()), creds)?;
+                // A commit that rewrites the group-context extensions carries
+                // the new policy; the departing policy is judged with it in view.
+                let next = staged.queued_proposals().find_map(|q| match q.proposal() {
+                    Proposal::GroupContextExtensions(gce) => Some(read_extensions(gce.extensions()).ok().map(|(_, p)| p)),
+                    _ => None,
+                }).flatten();
+                let change = Change { committer: change.committer, proposals: change.proposals, next };
+                self.last_change = Some(change.clone());
                 self.policy.check(&change)?;
                 let removed = staged.self_removed();
                 self.mls.merge_staged_commit(&device.provider, *staged).map_err(mls)?;
@@ -741,5 +752,23 @@ mod tests {
         a.rotate(&alice).unwrap();
         a.confirm(&alice, &Unverified).unwrap();
         assert_eq!(a.epoch(), 2);
+    }
+
+    /// Processing a policy commit judges it with the new policy in view:
+    /// the `Change` `process` hands to `check` carries the next policy as `next`.
+    #[test]
+    fn process_shows_the_next_policy_to_check() {
+        let (alice, mut a, bob, mut b) = pair();
+        let mut next = a.policy().clone();
+        next.roles.insert("bob".into(), Role::Admin);
+        let c = a.change(&alice, services(), next.clone()).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        b.discard(&bob).unwrap();
+        assert_eq!(b.process(&bob, &c.commit, &Unverified).unwrap(), Incoming::Epoch(2));
+        let seen = b.last_change.as_ref().expect("process judged a change");
+        assert_eq!(seen.committer, "alice");
+        assert_eq!(seen.proposals, vec![("alice".into(), Change1::Extensions)]);
+        let n = seen.next.as_ref().expect("the commit carried its next policy");
+        assert_eq!(n.role_of("bob"), Role::Admin);
     }
 }

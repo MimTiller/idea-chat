@@ -142,6 +142,18 @@ pub struct Change {
     pub committer: UserId,
     /// Each proposal's author, and what it does.
     pub proposals: Vec<(UserId, Proposal)>,
+    /// The policy the commit installs, when one is carried: present on a
+    /// commit that changes the group-context extensions (a new policy is
+    /// visible there). Judged against this, the departing policy, by the
+    /// enforcement ladder.
+    pub next: Option<Policy>,
+}
+
+impl Change {
+    /// The policy this commit installs, if it carries one.
+    pub fn next(&self) -> Option<&Policy> {
+        self.next.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -658,7 +670,7 @@ mod tests {
     }
 
     fn change(author: &str, p: Proposal) -> Change {
-        Change { committer: author.into(), proposals: vec![(author.into(), p)] }
+        Change { committer: author.into(), proposals: vec![(author.into(), p)], next: None }
     }
 
     #[test]
@@ -715,7 +727,8 @@ mod tests {
         let p = policy();
         let c = Change {
             committer: "admin@id".into(),
-            proposals: vec![("admin@id".into(), Proposal::Add("x@id".into())), ("member@id".into(), Proposal::Add("y@id".into()))],
+            proposals: vec![(("admin@id".into(), Proposal::Add("x@id".into()))), (("member@id".into(), Proposal::Add("y@id".into())))],
+            next: None,
         };
         assert!(p.check(&c).is_err());
     }
