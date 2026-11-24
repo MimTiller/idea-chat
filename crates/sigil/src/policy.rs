@@ -619,6 +619,33 @@ fn positions_distinct(p: &PolicyV2) -> bool {
     seen.iter().enumerate().all(|(i, v)| seen[(i + 1)..].iter().all(|w| *w != *v))
 }
 
+/// A version-2 group policy is a role table: its owner, its baseline, the
+/// roles each member holds, and a role's permissions and position. The
+/// rank-ladder and role rules run over this view.
+impl permissions::roles::RoleTable for PolicyV2 {
+    type Key = String;
+
+    fn owns(&self, user: &String) -> bool {
+        user == &self.owner
+    }
+
+    fn everyone(&self) -> PermissionSet {
+        self.everyone
+    }
+
+    fn roles_held(&self, user: &String) -> Option<Vec<String>> {
+        self.assigned.get(user).cloned().or(Some(Vec::new()))
+    }
+
+    fn role_permissions(&self, role: &String) -> PermissionSet {
+        self.roles.get(role).map(|r| r.permissions).unwrap_or(0)
+    }
+
+    fn role_position(&self, role: &String) -> Option<i32> {
+        self.roles.get(role).map(|r| r.position)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -749,5 +776,76 @@ mod tests {
         let bytes = PolicyV2::new("alice").encode();
         let cut = &bytes[..bytes.len() - 3];
         assert_eq!(PolicyV2::decode(&cut).unwrap_err(), Error::Malformed("policy"));
+    }
+
+    /// A three-role ladder: `Top` (most senior, position 0) over `Mid` over
+    /// `Low`, an owner above the ladder, and one unassigned member.
+    fn ladder() -> PolicyV2 {
+        PolicyV2 {
+            owner: "owner".into(),
+            everyone: 0,
+            roles: BTreeMap::from([
+                ("Top".into(), RoleV2 { permissions: Permission::ManageMembers.bit(), position: 0 }),
+                ("Mid".into(), RoleV2 { permissions: Permission::ManageRoles.bit(), position: 1 }),
+                ("Low".into(), RoleV2 { permissions: Permission::BanMembers.bit(), position: 2 }),
+            ]),
+            assigned: BTreeMap::from([
+                ("top".into(), Vec::from(["Top".into()])),
+                ("mid".into(), Vec::from(["Mid".into()])),
+                ("mid_peer".into(), Vec::from(["Mid".into()])),
+                ("low".into(), Vec::from(["Low".into()])),
+            ]),
+            bans: BTreeMap::new(),
+            timeouts: BTreeMap::new(),
+            may_change_policy: Vec::new(),
+            services: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn v2_ladder_effective() {
+        let p = ladder();
+        let (owner, top, nobody) = ("owner".to_string(), "top".to_string(), "nobody".to_string());
+        // The owner holds everything whatever roles they carry.
+        assert_eq!(permissions::roles::effective(&p, &owner), Some(ALL));
+        // An assigned user holds their role's bits.
+        assert_eq!(permissions::roles::effective(&p, &top), Some(Permission::ManageMembers.bit()));
+        // An unassigned member sits at the everyone baseline, not outside the
+        // table.
+        assert_eq!(permissions::roles::effective(&p, &nobody), Some(0));
+    }
+
+    #[test]
+    fn v2_ladder_reaches_is_strictly_senior() {
+        let p = ladder();
+        let top = "top".to_string();
+        let mid = "mid".to_string();
+        let mid_peer = "mid_peer".to_string();
+        let low = "low".to_string();
+        let nobody = "nobody".to_string();
+        // A role reaches those strictly below it.
+        assert!(permissions::roles::reaches(&p, &top, &mid));
+        assert!(permissions::roles::reaches(&p, &top, &low));
+        assert!(permissions::roles::reaches(&p, &mid, &low));
+        // Nobody reaches up the ladder.
+        assert!(!permissions::roles::reaches(&p, &low, &mid));
+        assert!(!permissions::roles::reaches(&p, &mid, &top));
+        assert!(!permissions::roles::reaches(&p, &low, &top));
+        // Peers never reach each other.
+        assert!(!permissions::roles::reaches(&p, &mid, &mid_peer));
+        assert!(!permissions::roles::reaches(&p, &mid_peer, &mid));
+        // A member with no roles reaches nobody.
+        assert!(!permissions::roles::reaches(&p, &nobody, &low));
+    }
+
+    #[test]
+    fn v2_ban_never_targets_the_owner() {
+        let p = ladder();
+        let (top, owner, low) = ("top".to_string(), "owner".to_string(), "low".to_string());
+        // No one may ban the owner — ownership is transferred, not revoked.
+        assert!(!permissions::roles::can_ban(&p, &top, &owner));
+        assert!(!permissions::roles::can_ban(&p, &owner, &owner));
+        // The owner may ban a subordinate.
+        assert!(permissions::roles::can_ban(&p, &owner, &low));
     }
 }
