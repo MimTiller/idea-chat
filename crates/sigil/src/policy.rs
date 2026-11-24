@@ -111,7 +111,7 @@ impl Default for ServicePolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Policy {
     /// Everyone not listed is a [`Role::Member`].
     pub roles: BTreeMap<UserId, Role>,
@@ -119,7 +119,22 @@ pub struct Policy {
     pub may_remove: Roles,
     pub may_change_policy: Roles,
     pub services: BTreeMap<ServiceId, ServicePolicy>,
+    /// The full named-role policy when this one came from a version-2
+    /// buffer; `None` for a version-1 policy, which behaves exactly as
+    /// before.
+    pub v2: Option<PolicyV2>,
 }
+
+impl PartialEq for Policy {
+    fn eq(&self, other: &Self) -> bool {
+        self.roles == other.roles
+            && self.may_add == other.may_add
+            && self.may_remove == other.may_remove
+            && self.may_change_policy == other.may_change_policy
+            && self.services == other.services
+    }
+}
+impl Eq for Policy {}
 
 /// What a commit does, as the policy needs to see it.
 #[derive(Debug, Clone, Default)]
@@ -148,6 +163,7 @@ impl Policy {
             may_remove: Roles::at_least(Role::Admin),
             may_change_policy: Roles::of(&[Role::Owner]),
             services: BTreeMap::new(),
+            v2: None,
         }
     }
 
@@ -177,6 +193,9 @@ impl Policy {
     }
 
     pub fn encode(&self) -> Vec<u8> {
+        if let Some(v2) = &self.v2 {
+            return v2.encode();
+        }
         let mut w = Writer::default();
         w.u32(self.roles.len() as u32);
         for (u, r) in &self.roles {
@@ -204,7 +223,7 @@ impl Policy {
     pub fn decode(bytes: &[u8]) -> Result<Policy> {
         if !bytes.is_empty() && bytes[0] == 2 {
             let v2 = PolicyV2::decode(bytes)?;
-            return Ok(v2.from_v2());
+            return Ok(Policy { v2: Some(v2.clone()), ..v2.from_v2() });
         }
         let mut r = Reader::new(bytes, "policy");
         let roles_mask = |m: u8| if m & !Roles::ALL.0 == 0 { Ok(Roles(m)) } else { Err(Error::Malformed("roles")) };
@@ -237,7 +256,7 @@ impl Policy {
             services.insert(id, s);
         }
         r.done()?;
-        Ok(Policy { roles, may_add, may_remove, may_change_policy, services })
+        Ok(Policy { roles, may_add, may_remove, may_change_policy, services, v2: None })
     }
 }
 
@@ -558,6 +577,7 @@ impl PolicyV2 {
             may_remove: Roles::of(&adders),
             may_change_policy: Roles::of(&changers),
             services: BTreeMap::new(),
+            v2: None,
         }
     }
 }
@@ -617,6 +637,34 @@ mod tests {
     #[test]
     fn round_trips() {
         assert_eq!(Policy::decode(&policy().encode()).unwrap(), policy());
+    }
+
+    #[test]
+    fn v1_policy_round_trips() {
+        let p = policy();
+        let decoded = Policy::decode(&p.encode()).unwrap();
+        assert!(decoded.v2.is_none());
+        assert_eq!(decoded, p);
+        assert_eq!(decoded.encode(), p.encode());
+    }
+
+    #[test]
+    fn v2_payload_round_trips_byte_for_byte() {
+        let mut rich = PolicyV2::new("alice");
+        rich.assigned.insert("bob".into(), Vec::from(["Moderator".into()]));
+        rich.bans.insert("zed".into(), "troublemaker".into());
+        let v2_bytes = rich.encode();
+        assert_eq!(v2_bytes[0], 2);
+
+        let p = Policy::decode(&v2_bytes).unwrap();
+        // The decoded policy keeps the full v2 table.
+        assert_eq!(p.v2.as_ref().unwrap(), &rich);
+        // And re-encoding it returns the same buffer, byte for byte.
+        assert_eq!(p.encode(), v2_bytes);
+        // Decoding again still finds the v2 table.
+        let again = Policy::decode(&p.encode()).unwrap();
+        assert_eq!(again.v2.as_ref().unwrap(), &rich);
+        assert_eq!(again, p);
     }
 
     #[test]
@@ -683,6 +731,7 @@ mod tests {
             may_remove: Roles::at_least(Role::Admin),
             may_change_policy: Roles::of(&[Role::Owner]),
             services: BTreeMap::new(),
+            v2: None,
         };
         assert_eq!(Policy::decode(&v1_rich.to_v2().encode()).unwrap(), v1_rich);
     }
