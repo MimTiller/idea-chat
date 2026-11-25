@@ -844,6 +844,16 @@ mod tests {
         }
     }
 
+    /// Leaving is always allowed by the v2 gates: a member (no roles at all) may be the author of their own removal, and
+    /// no one below the ladder may author someone else's. This is tested here and not through `Group::remove`: the MLS
+    /// library refuses a member committing their own removal, so the group API has no self-removal path yet.
+    #[test]
+    fn v2_a_member_may_always_remove_themselves() {
+        let p = Policy { v2: Some(PolicyV2::new("alice")), ..Policy::new("alice") };
+        assert!(p.check(&change("carol", Proposal::Remove("carol".into()))).is_ok());
+        assert!(p.check(&change("carol", Proposal::Remove("dave".into()))).is_err());
+    }
+
     #[test]
     fn v2_ladder_effective() {
         let p = ladder();

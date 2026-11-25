@@ -772,13 +772,6 @@ mod tests {
         Policy { v2: Some(v), ..Policy::new("alice") }
     }
 
-    /// Alice's group with Bob in it, both at the same epoch, under a policy
-    /// that carries the version-2 named-role table.
-    fn v2_pair() -> (Device, Group, Device, Group) {
-        let (alice, a, bob, b, _, _, _, _) = v2_group();
-        (alice, a, bob, b)
-    }
-
     /// Alice's group with four in it at the same epoch, under a v2-carrying
     /// policy: `alice` owns it, `bob` holds the `Moderator` role
     /// (`ManageMembers` | `ManageRoles`, position 1), and `carol` and `dave`
@@ -804,6 +797,36 @@ mod tests {
         b.process(&bob, &dave_in, &Unverified).unwrap();
         c.process(&carol, &dave_in, &Unverified).unwrap();
         (alice, a, bob, b, carol, c, dave, d)
+    }
+
+    /// A plain member of a v2 group (no roles) has no `ManageMembers` bit, so the policy refuses their add.
+    #[test]
+    fn v2_unassigned_member_cannot_add() {
+        let (_alice, _a, _bob, _b, carol, mut c, _dave, _d) = v2_group();
+        let erin = Device::new("erin").unwrap();
+        assert!(matches!(c.add(&carol, &[erin.key_package().unwrap()], &Unverified), Err(Error::NotAllowed(_))));
+    }
+
+    /// The `Moderator` role carries `ManageMembers`, so bob may add someone.
+    #[test]
+    fn v2_moderator_can_add() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let erin = Device::new("erin").unwrap();
+        assert!(b.add(&bob, &[erin.key_package().unwrap()], &Unverified).is_ok());
+    }
+
+    /// Peers outrank each other by nothing: carol (no roles) may not remove dave.
+    #[test]
+    fn v2_peer_cannot_remove_peer() {
+        let (_alice, _a, _bob, _b, carol, mut c, _dave, _d) = v2_group();
+        assert!(matches!(c.remove(&carol, &["dave"]), Err(Error::NotAllowed(_))));
+    }
+
+    /// The `Moderator` role outranks the baseline, so bob may remove a plain member.
+    #[test]
+    fn v2_senior_removes_junior() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        assert!(b.remove(&bob, &["carol"]).is_ok());
     }
 
     /// Processing a policy commit judges it with the new policy in view:
