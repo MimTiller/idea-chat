@@ -616,7 +616,8 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{Role, ServicePolicy};
+    use crate::policy::{PolicyV2, Role, RoleV2, ServicePolicy};
+    use permissions::Permission;
     use crate::service::Service;
 
     const NOTES: ServiceId = 1;
@@ -752,6 +753,51 @@ mod tests {
         a.rotate(&alice).unwrap();
         a.confirm(&alice, &Unverified).unwrap();
         assert_eq!(a.epoch(), 2);
+    }
+
+    /// A group policy carrying the version-2 named-role table: `alice` owns
+    /// it, `bob` holds the `Moderator` role (which grants `ManageMembers` and
+    /// `ManageRoles`, position 1), and everyone else sits at the baseline
+    /// (no roles).
+    fn v2_policy() -> Policy {
+        let mut v = PolicyV2::new("alice");
+        v.roles.insert(
+            "Moderator".into(),
+            RoleV2 {
+                permissions: Permission::ManageMembers.bit() | Permission::ManageRoles.bit(),
+                position: 1,
+            },
+        );
+        v.assigned.insert("bob".into(), Vec::from(["Moderator".into()]));
+        Policy { v2: Some(v), ..Policy::new("alice") }
+    }
+
+    /// Alice's group with Bob in it, both at the same epoch, under a policy
+    /// that carries the version-2 named-role table.
+    fn v2_pair() -> (Device, Group, Device, Group) {
+        let (alice, a, bob, b, _, _, _, _) = v2_group();
+        (alice, a, bob, b)
+    }
+
+    /// Alice's group with four in it at the same epoch, under a v2-carrying
+    /// policy: `alice` owns it, `bob` holds the `Moderator` role
+    /// (`ManageMembers` | `ManageRoles`, position 1), and `carol` and `dave`
+    /// are plain members with no roles.
+    fn v2_group() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        let alice = Device::new("alice").unwrap();
+        let bob = Device::new("bob").unwrap();
+        let carol = Device::new("carol").unwrap();
+        let dave = Device::new("dave").unwrap();
+        let mut a = Group::create(&alice, [9; 16], services(), v2_policy(), &Unverified).unwrap();
+        let join = |g: &mut Group, dev: &Device, member: &Device| {
+            let c = g.add(dev, &[member.key_package().unwrap()], &Unverified).unwrap();
+            g.confirm(dev, &Unverified).unwrap();
+            Group::join(member, c.welcome.as_ref().unwrap(), &Unverified).unwrap()
+        };
+        let b = join(&mut a, &alice, &bob);
+        let c = join(&mut a, &alice, &carol);
+        let d = join(&mut a, &alice, &dave);
+        (alice, a, bob, b, carol, c, dave, d)
     }
 
     /// Processing a policy commit judges it with the new policy in view:
