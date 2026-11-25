@@ -792,11 +792,17 @@ mod tests {
         let join = |g: &mut Group, dev: &Device, member: &Device| {
             let c = g.add(dev, &[member.key_package().unwrap()], &Unverified).unwrap();
             g.confirm(dev, &Unverified).unwrap();
-            Group::join(member, c.welcome.as_ref().unwrap(), &Unverified).unwrap()
+            let joined = Group::join(member, c.welcome.as_ref().unwrap(), &Unverified).unwrap();
+            (joined, c.commit)
         };
-        let b = join(&mut a, &alice, &bob);
-        let c = join(&mut a, &alice, &carol);
-        let d = join(&mut a, &alice, &dave);
+        // A member who joined earlier only learns of a later join by processing its commit, so each commit goes to every
+        // member already in; otherwise their view of the roster stays at the epoch they joined in.
+        let (mut b, _) = join(&mut a, &alice, &bob);
+        let (mut c, carol_in) = join(&mut a, &alice, &carol);
+        b.process(&bob, &carol_in, &Unverified).unwrap();
+        let (d, dave_in) = join(&mut a, &alice, &dave);
+        b.process(&bob, &dave_in, &Unverified).unwrap();
+        c.process(&carol, &dave_in, &Unverified).unwrap();
         (alice, a, bob, b, carol, c, dave, d)
     }
 
