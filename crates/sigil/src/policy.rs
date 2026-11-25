@@ -190,6 +190,12 @@ impl Policy {
     /// Whether this policy allows `change`. Leaving is always allowed:
     /// removing one's own leaf needs no role.
     pub fn check(&self, change: &Change) -> Result<()> {
+        if let Some(v2) = &self.v2 {
+            for (author, p) in &change.proposals {
+                self.check_v2(v2, author, p)?;
+            }
+            return Ok(());
+        }
         let allowed = |who: &str, roles: Roles| roles.contains(self.role_of(who));
         for (author, p) in &change.proposals {
             let ok = match p {
@@ -202,6 +208,29 @@ impl Policy {
             }
         }
         Ok(())
+    }
+
+    /// When this policy carries the version-2 table, each proposal is judged
+    /// by the named-role ladder instead of the old role-set gates. Judged
+    /// against the policy this epoch departs with (`self.v2`), so a commit
+    /// cannot act on power a newer policy would grant.
+    fn check_v2(&self, v2: &PolicyV2, author: &UserId, p: &Proposal) -> Result<()> {
+        let ok = match p {
+            // Adding someone needs the `ManageMembers` bit; the owner holds
+            // it, whoever holds the `Moderator` role does.
+            Proposal::Add(_) => permissions::roles::can(v2, author, Permission::ManageMembers),
+            // Removing: leaving is always allowed, or the author may moderate
+            // the target (above their rank on the ladder).
+            Proposal::Remove(target) => author == target || permissions::roles::can_moderate(v2, author, target),
+            // Placeholder: policy changes go to the owner or whoever holds
+            // `ManageRoles`. Later tasks replace this with the finer gates.
+            Proposal::Extensions => permissions::roles::RoleTable::owns(v2, author) || permissions::roles::can(v2, author, Permission::ManageRoles),
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::NotAllowed(format!("{author} may not {p:?}")))
+        }
     }
 
     pub fn encode(&self) -> Vec<u8> {
