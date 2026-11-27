@@ -14,6 +14,21 @@
 //! reads either tag: a v2 buffer decodes through the bridge constructor
 //! [`PolicyV2::from_v2`] back into the role-set shape, so the old gates still
 //! judge it until the enforcement rewrite lands.
+//!
+//! The enforcement split, per permission (SIGIL.md §2): a permission either
+//! buys a gate that runs when a commit is checked — on the members' door
+//! ([`Policy::check`]) and the server's door (`hub.commit`/`post`/`act`) — or
+//! it does not, because the server reads sealed bodies only as headers and a
+//! bit that decides by message content can only be enforced by the members'
+//! clients, which refuse to compose or apply what their own policy forbids
+//! (and, for reliable traffic, log the drop). [`ENFORCED`] and [`UNENFORCED`]
+//! hold every [`Permission`] variant exactly once, with the reason; the test
+//! `every_permission_is_classified` keeps them exhaustive, so a new bit
+//! cannot be added without choosing which side it belongs to.
+//!
+//! Timeouts on lossy real-time traffic (voice, video, typing) are not
+//! decided: nothing here gates them, and they stay an open item (owner
+//! decision 2026-11-19).
 
 use std::collections::BTreeMap;
 
@@ -23,6 +38,65 @@ use permissions::roles::RoleTable;
 use crate::service::ServiceId;
 use crate::wire::{Reader, Writer};
 use crate::{Error, Result, UserId};
+
+/// The bits a gate from the enforcement rewrite actually uses, judged on
+/// the departing v2 table (SIGIL.md §2 and §3):
+/// `SendMessage` (the record-header sender, in `hub.post` and the member
+/// drop in `Group::process`), `ManageMembers` (a `Proposal::Add`, and
+/// `can_moderate` for a `Proposal::Remove`), `ManageRoles` (the role-table
+/// diff: `can_author_role`/`can_edit_role`/`can_grant`/`can_set_roles`),
+/// `ManageSpaceSettings` (the `everyone`/`may_change_policy`/`services`
+/// diff, the old `may_change_policy` catch-all split), and `BanMembers`
+/// with `TimeoutMembers` (the `bans`/`timeouts` diffs, via `can_ban` and
+/// `can_timeout`).
+pub const ENFORCED: &[Permission] = &[
+    Permission::SendMessage,
+    Permission::ManageMembers,
+    Permission::ManageRoles,
+    Permission::ManageSpaceSettings,
+    Permission::BanMembers,
+    Permission::TimeoutMembers,
+];
+
+/// The bits the server cannot gate at a commit, and why. The content bits
+/// (`MentionEveryone`, `EmbedLink`, and search, which is not a bit — it
+/// moves to the client, SIGIL.md §12) read sealed bodies, so members
+/// self-police; the data-record and lossy bits are the members' clients'
+/// to enforce (or, for lossy traffic, nobody's yet). The three master
+/// deliberately leaves unchecked sit here too.
+pub const UNENFORCED: &[(Permission, &str)] = &[
+    // The body is sealed: no header bit distinguishes these, so the server
+    // cannot even detect a violation (SIGIL.md §2, the "impossible" column).
+    (Permission::MentionEveryone, "sealed body; the client refuses to compose without the bit"),
+    (Permission::EmbedLink, "sealed body; the client refuses to compose without the bit"),
+    // Edits and deletes are sealed data records the members drop (SIGIL.md §6.1);
+    // the signed delete Action is gated by the ManageMembers gate, not this bit.
+    (Permission::EditOwnMessage, "sealed data record; the members check authorship and their own bit"),
+    (Permission::DeleteOwnMessage, "sealed data record; the members check authorship and their own bit"),
+    (Permission::DeleteOthersMessage, "the signed Action's author-or-moderator gate reads ManageMembers, not this bit"),
+    (Permission::AddReaction, "sealed data record; the members drop a role-forbidden one"),
+    (Permission::AttachFile, "the blob reference is sealed; the members drop a role-forbidden one"),
+    // Read access is the keying itself (no StateKey for the service means no
+    // decryption), not a commit gate that reads this bit (SIGIL.md §2).
+    (Permission::ViewChannel, "enforced by keying — no StateKey, no decryption — not a commit gate"),
+    // Lossy frames: the server sees only a forgeable leaf index, so a
+    // member's client obeys its own bit (SIGIL.md §2, the "N" column).
+    (Permission::VoiceConnect, "lossy frame; the client obeys its own bit"),
+    (Permission::VoiceSpeak, "lossy frame; the client obeys its own bit"),
+    (Permission::VoiceVideo, "lossy frame; the client obeys its own bit"),
+    (Permission::VoiceShareScreen, "lossy frame; the client obeys its own bit"),
+    (Permission::VoiceForceMute, "master deliberately leaves it unchecked; the bit is carried, nothing gated"),
+    (Permission::VoiceMoveMember, "master deliberately leaves it unchecked; the bit is carried, nothing gated"),
+    (Permission::ManagePins, "master deliberately leaves it unchecked; the bit is carried, nothing gated"),
+    // Server-enforceable in principle, but the structural commit is gated by a
+    // sibling bit the ladder reads — this one is the semantic name, not the bit.
+    (Permission::ManageChannels, "a service-table change, gated as ManageSpaceSettings on the policy commit"),
+    (Permission::ManageChannelRoles, "an overwrite would ride can_set_overwrite; no current door reads this bit yet"),
+    (Permission::ManageInvites, "an add, gated as ManageMembers on the Proposal::Add; invite custody is the hub's KeyPackage"),
+    // Pure table data: expand() maps a set carrying it to ALL, and the owner
+    // holds it; it is the admin tag, not a bit the ladder reads (SIGIL.md §2).
+    (Permission::IsAdmin, "the admin tag; expand() maps a set carrying it to ALL, the owner holds it — not a gate bit"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
@@ -1055,5 +1129,37 @@ mod tests {
         assert!(!permissions::roles::can_ban(&p, &owner, &owner));
         // The owner may ban a subordinate.
         assert!(permissions::roles::can_ban(&p, &owner, &low));
+    }
+
+    #[test]
+    fn every_permission_is_classified() {
+        const EVERY_PERMISSION: [Permission; 25] = [
+            Permission::ViewChannel, Permission::SendMessage, Permission::EditOwnMessage,
+            Permission::DeleteOwnMessage, Permission::DeleteOthersMessage, Permission::ManagePins,
+            Permission::AddReaction, Permission::MentionEveryone, Permission::AttachFile,
+            Permission::EmbedLink, Permission::VoiceConnect, Permission::VoiceSpeak,
+            Permission::VoiceVideo, Permission::VoiceShareScreen, Permission::VoiceForceMute,
+            Permission::VoiceMoveMember, Permission::ManageChannels, Permission::ManageChannelRoles,
+            Permission::ManageInvites, Permission::ManageRoles, Permission::ManageMembers,
+            Permission::ManageSpaceSettings, Permission::BanMembers, Permission::TimeoutMembers,
+            Permission::IsAdmin,
+        ];
+        assert_eq!(
+            ENFORCED.len() + UNENFORCED.len(),
+            EVERY_PERMISSION.len(),
+            "the two lists together must hold every permission exactly once"
+        );
+        for p in EVERY_PERMISSION {
+            let enforced = ENFORCED.contains(&p);
+            let unenforced = UNENFORCED.iter().any(|(q, _)| *q == p);
+            assert!(!(enforced && unenforced), "{p:?} is in both lists");
+            assert!(enforced || unenforced, "{p:?} is in neither list — a new bit cannot be added silently");
+        }
+        // No two bits may share a mask, or a gate would read the wrong one.
+        for i in 0..EVERY_PERMISSION.len() {
+            for j in (i + 1)..EVERY_PERMISSION.len() {
+                assert_eq!(EVERY_PERMISSION[i].bit() & EVERY_PERMISSION[j].bit(), 0);
+            }
+        }
     }
 }
