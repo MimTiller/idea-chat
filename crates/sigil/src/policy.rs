@@ -235,9 +235,13 @@ impl Policy {
         }
     }
 
-    /// The `Extensions` gate on a v2 table: `ManageRoles` on the departing
-    /// table buys the change, and — when the commit carries the new table —
-    /// each role diffed against the departing one answers to the ladder:
+    /// The `Extensions` gate on a v2 table, judged on the departing table.
+    /// A changed `owner` is the author's only as the current owner; changes
+    /// to `everyone`, `may_change_policy` or the `services` table need
+    /// `ManageSpaceSettings` (SIGIL.md §3, the SUSPECTED mapping — the v1
+    /// table had one `may_change_policy` catch-all, splitting it is a
+    /// choice); and the role-table diff (new role, moved bits, moved
+    /// rank, rename, removal) needs `ManageRoles` plus the ladder:
     /// a new role or changed permissions need `can_author_role` (a role
     /// may not carry a bit the author lacks; `IsAdmin` needs `IsAdmin`),
     /// and a changed position, a rename or a removal need `can_edit_role`
@@ -246,12 +250,31 @@ impl Policy {
     /// change to a user's whole role list needs `can_set_roles` (see
     /// `assigned_ok`).
     fn extensions_ok(&self, v2: &PolicyV2, author: &UserId, change: &Change) -> bool {
-        if !permissions::roles::can(v2, author, Permission::ManageRoles) {
+        // No new table carried: nothing to diff, and the epoch's table
+        // may not change hands silently, so only the owner.
+        let Some(next) = change.next().and_then(|n| n.v2.as_ref()).cloned() else {
+            return v2.owner == *author;
+        };
+        // A changed owner is the current owner's only.
+        if v2.owner != next.owner && v2.owner != *author {
             return false;
         }
-        let Some(next) = change.next().and_then(|n| n.v2.as_ref()).cloned() else {
-            return true;
-        };
+        // `everyone`, `may_change_policy` and the `services` table answer
+        // to `ManageSpaceSettings` (SIGIL.md §3, the SUSPECTED mapping —
+        // the v1 table had one `may_change_policy` catch-all, splitting it
+        // is a choice); the role table answers to `ManageRoles`.
+        if (v2.everyone != next.everyone
+            || v2.may_change_policy != next.may_change_policy
+            || v2.services != next.services)
+            && !permissions::roles::can(v2, author, Permission::ManageSpaceSettings)
+        {
+            return false;
+        }
+        if v2.roles != next.roles
+            && !permissions::roles::can(v2, author, Permission::ManageRoles)
+        {
+            return false;
+        }
         next.roles.iter().all(|(name, new)| {
             match v2.roles.get(name.as_str()) {
                 Some(old) if old.permissions == new.permissions

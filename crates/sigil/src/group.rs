@@ -616,7 +616,7 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{PolicyV2, Role, RoleV2, ServicePolicy};
+    use crate::policy::{PolicyV2, Role, RoleV2, ServicePolicy, ServiceV2};
     use permissions::Permission;
     use crate::service::Service;
 
@@ -1027,6 +1027,73 @@ mod tests {
         let mut next = v2_policy();
         next.v2.as_mut().unwrap().roles.get_mut("Moderator").unwrap().position = 0;
         assert!(a.change(&alice, services(), next).is_ok());
+    }
+
+    /// Changing the `owner` entry is the current owner's only: alice may
+    /// pass it to bob, but carol may not.
+    #[test]
+    fn v2_owner_entry_needs_the_owner() {
+        let (alice, mut a, _bob, _b, carol, mut c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().owner = "bob".into();
+        assert!(a.change(&alice, services(), next.clone()).is_ok());
+        a.discard(&alice).unwrap();
+        assert!(matches!(c.change(&carol, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// Changing the `everyone` baseline needs `ManageSpaceSettings`: bob
+    /// (no such bit) is refused, and carol (holding a role that carries it)
+    /// is not.
+    #[test]
+    fn v2_everyone_needs_manage_space_settings() {
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group_with_settings();
+        let mut next = v2_settings_policy();
+        next.v2.as_mut().unwrap().everyone = Permission::ManageMembers.bit();
+        assert!(matches!(b.change(&bob, services(), next.clone()), Err(Error::NotAllowed(_))));
+        assert!(c.change(&carol, services(), next).is_ok());
+    }
+
+    /// Changing the `may_change_policy` fast path needs
+    /// `ManageSpaceSettings`, the same gate as the baseline.
+    #[test]
+    fn v2_may_change_policy_needs_manage_space_settings() {
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group_with_settings();
+        let mut next = v2_settings_policy();
+        next.v2.as_mut().unwrap().may_change_policy = Vec::from(["Steward".into()]);
+        assert!(matches!(b.change(&bob, services(), next.clone()), Err(Error::NotAllowed(_))));
+        assert!(c.change(&carol, services(), next).is_ok());
+    }
+
+    /// Changing the `services` table (here the history) needs
+    /// `ManageSpaceSettings`, the same gate as the baseline.
+    #[test]
+    fn v2_services_table_needs_manage_space_settings() {
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group_with_settings();
+        let mut next = v2_settings_policy();
+        next.v2.as_mut().unwrap().services.insert(
+            NOTES,
+            ServiceV2 { history: History::None, ..ServiceV2::default() },
+        );
+        assert!(matches!(b.change(&bob, services(), next.clone()), Err(Error::NotAllowed(_))));
+        assert!(c.change(&carol, services(), next).is_ok());
+    }
+
+    /// The `v2_policy` group with a `Steward` role (position 2, below the
+    /// ladder) carrying `ManageSpaceSettings`, held by `carol`: her
+    /// settings edits pass while bob's (no such bit) do not.
+    fn v2_settings_policy() -> Policy {
+        let mut base = v2_policy();
+        let v = base.v2.as_mut().unwrap();
+        v.roles.insert(
+            "Steward".into(),
+            RoleV2 { permissions: Permission::ManageSpaceSettings.bit(), position: 2 },
+        );
+        v.assigned.insert("carol".into(), Vec::from(["Steward".into()]));
+        base
+    }
+
+    fn v2_group_with_settings() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        v2_group_with(v2_settings_policy())
     }
 
     /// A moderator may grant a role below their rank: bob (position 1) may
