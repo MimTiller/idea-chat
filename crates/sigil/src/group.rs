@@ -828,11 +828,11 @@ mod tests {
 
     /// The `v2_policy` group, with `dave` already banned in the departing
     /// policy (seat removal is a separate concern; the gate sees only the
-    /// table). `bob` carries no moderation bits here.
+    /// table). The ban lands as a policy commit after `dave` is seated.
+    /// `bob` carries no moderation bits here.
     fn v2_group_with_ban() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
-        let mut base = v2_policy();
-        base.v2.as_mut().unwrap().bans.insert("dave".into(), "rude".into());
-        v2_group_with(base)
+        let (alice, a, bob, b, carol, c, dave, d) = v2_group_with(v2_policy());
+        ban_dave(v2_policy(), alice, a, bob, b, carol, c, dave, d)
     }
 
     /// As `v2_group_with_ban`, but `bob`'s `Moderator` also carries
@@ -843,8 +843,27 @@ mod tests {
         let v = base.v2.as_mut().unwrap();
         v.roles.get_mut("Moderator").unwrap().permissions
             |= Permission::BanMembers.bit() | Permission::TimeoutMembers.bit();
-        v.bans.insert("dave".into(), "rude".into());
-        v2_group_with(base)
+        let (alice, a, bob, b, carol, c, dave, d) = v2_group_with(base.clone());
+        ban_dave(base, alice, a, bob, b, carol, c, dave, d)
+    }
+
+    /// Commit a ban of `dave` on top of `base` (the owner's call) and carry
+    /// it to every member, so the policy each departs with holds the ban.
+    fn ban_dave(
+        base: Policy,
+        alice: Device, mut a: Group,
+        bob: Device, mut b: Group,
+        carol: Device, mut c: Group,
+        dave: Device, mut d: Group,
+    ) -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        let mut next = base;
+        next.v2.as_mut().unwrap().bans.insert("dave".into(), "rude".into());
+        let commit = a.change(&alice, services(), next).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        b.process(&bob, &commit.commit, &Unverified).unwrap();
+        c.process(&carol, &commit.commit, &Unverified).unwrap();
+        d.process(&dave, &commit.commit, &Unverified).unwrap();
+        (alice, a, bob, b, carol, c, dave, d)
     }
 
     /// The `v2_policy` group, with `dave` already timed out in the
@@ -961,6 +980,25 @@ mod tests {
         let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with_ban();
         let next = v2_policy();
         assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// `dave` sits in the departing policy's `bans`, so the add of his key
+    /// package is refused even though bob holds `ManageMembers`: a ban never
+    /// expires and is lifted only by a policy commit.
+    #[test]
+    fn v2_banned_user_cannot_be_added() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with_ban();
+        let dave2 = Device::new("dave").unwrap();
+        assert!(matches!(b.add(&bob, &[dave2.key_package().unwrap()], &Unverified), Err(Error::NotAllowed(_))));
+    }
+
+    /// The same add passes once the `bans` entry is gone: the ban's refusal
+    /// is the entry itself, not anything about `dave` or bob.
+    #[test]
+    fn v2_unbanned_user_can_be_added() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let dave2 = Device::new("dave").unwrap();
+        assert!(b.add(&bob, &[dave2.key_package().unwrap()], &Unverified).is_ok());
     }
 
     /// Nobody may time out the owner.

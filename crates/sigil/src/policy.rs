@@ -292,8 +292,12 @@ impl Policy {
     fn check_v2(&self, v2: &PolicyV2, change: &Change, author: &UserId, p: &Proposal) -> Result<()> {
         let ok = match p {
             // Adding someone needs the `ManageMembers` bit; the owner holds
-            // it, whoever holds the `Moderator` role does.
-            Proposal::Add(_) => permissions::roles::can(v2, author, Permission::ManageMembers),
+            // it, whoever holds the `Moderator` role does. A user in the
+            // departing policy's `bans` is refused outright — a ban never
+            // expires and lifts only through a policy commit that removes
+            // it.
+            Proposal::Add(user) => !v2.bans.contains_key(user)
+                && permissions::roles::can(v2, author, Permission::ManageMembers),
             // Removing: leaving is always allowed, or the author may moderate
             // the target (above their rank on the ladder).
             Proposal::Remove(target) => author == target || permissions::roles::can_moderate(v2, author, target),

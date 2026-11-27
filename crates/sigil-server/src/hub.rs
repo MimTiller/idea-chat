@@ -522,6 +522,41 @@ mod tests {
         assert!(w.hub.post(w.id, rec).is_ok());
     }
 
+    /// The ban gate sits on the add, not on the key-package paths: a user in
+    /// the departing policy's `bans` is refused an add, yet may still publish
+    /// and claim key packages for a device of their own.
+    #[test]
+    fn v2_banned_user_can_still_publish_and_claim_key_packages() {
+        let mut hub = Hub::new(HUB, MemoryStore::default(), Unverified);
+        let alice = Device::new("alice").unwrap();
+        let bob = Device::new("bob").unwrap();
+        let mut v = PolicyV2::new("alice");
+        v.roles.insert("Moderator".into(), RoleV2 { permissions: Permission::ManageMembers.bit() | Permission::SendMessage.bit(), position: 1 });
+        let base = Policy { v2: Some(v.clone()), ..policy() };
+        let mut a = Group::create(&alice, [5; 16], services(), base, &Unverified).unwrap();
+        let id = hub.create(&alice.public_key(), &a.group_info(&alice).unwrap()).unwrap();
+        let kp = bob.key_package().unwrap();
+        hub.publish_key_package(&bob.public_key(), kp.clone()).unwrap();
+        let c = a.add(&alice, &[hub.claim_key_package(&bob.public_key()).unwrap()], &Unverified).unwrap();
+        hub.commit(id, &c.commit, c.welcome).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        let welcome = hub.welcomes(&bob.public_key()).pop().unwrap();
+        let mut b = Group::join(&bob, &welcome, &Unverified).unwrap();
+        // The ban commit itself: `alice` (the owner) may ban bob.
+        v.bans.insert("bob".into(), "rude".into());
+        let banned = Policy { v2: Some(v), ..policy() };
+        let c = a.change(&alice, services(), banned).unwrap();
+        hub.commit(id, &c.commit, None).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        b.discard(&bob).unwrap();
+        // A new device of his still publishes and claims: the ban gates the
+        // add of the user, not his key packages.
+        let bob2 = Device::new("bob").unwrap();
+        let kp2 = bob2.key_package().unwrap();
+        hub.publish_key_package(&bob2.public_key(), kp2.clone()).unwrap();
+        assert_eq!(hub.claim_key_package(&bob2.public_key()), Some(kp2));
+    }
+
     #[test]
     fn the_hub_refuses_what_members_would() {
         let mut w = world();
