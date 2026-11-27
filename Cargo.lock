@@ -7491,6 +7491,7 @@ dependencies = [
  "openmls_memory_storage",
  "openmls_rust_crypto",
  "openmls_traits",
+ "permissions 0.1.0",
  "sigil",
 ]
 

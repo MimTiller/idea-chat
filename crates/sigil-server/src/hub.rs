@@ -254,7 +254,16 @@ impl<S: Store, C: Credentials> Hub<S, C> {
         let rules = t.policy.service(h.service);
         let role = t.policy.role_of(user);
         let allowed = match h.kind {
-            RecordKind::Data => rules.may_send.contains(role),
+            // A v2-carrying policy is judged by the ladder: `SendMessage` in
+            // the writer's effective set, the owner holding all of it.
+            // `ServiceV2.overwrites` has no effect here yet; fold it in when
+            // per-service overwrites are handled.
+            RecordKind::Data => t
+                .policy
+                .v2
+                .as_ref()
+                .map(|v2| permissions::roles::can(v2, user, permissions::Permission::SendMessage))
+                .unwrap_or_else(|| rules.may_send.contains(role)),
             RecordKind::Checkpoint => rules.may_checkpoint.contains(role),
             RecordKind::Link | RecordKind::Cosign => true,
         };
@@ -360,7 +369,8 @@ mod tests {
     use crate::store::MemoryStore;
     use sigil::action::Action;
     use sigil::group::Unverified;
-    use sigil::policy::ServicePolicy;
+    use sigil::policy::{PolicyV2, RoleV2, ServicePolicy};
+    use permissions::Permission;
     use sigil::{Device, Group, Incoming, Service};
 
     const NOTES: ServiceId = 1;
@@ -388,6 +398,33 @@ mod tests {
         bob: Device,
         b: Group,
         id: GroupId,
+    }
+
+    /// Alice's group with a v2 table: the baseline (everyone) lacks
+    /// `SendMessage`, the `Speaker` role holds it, and the old rules still
+    /// let every member send. `bob_roles` names the roles Bob is assigned.
+    fn world_v2(bob_roles: &[&str]) -> World {
+        let mut hub = Hub::new(HUB, MemoryStore::default(), Unverified);
+        let alice = Device::new("alice").unwrap();
+        let bob = Device::new("bob").unwrap();
+        hub.publish_key_package(&bob.public_key(), bob.key_package().unwrap()).unwrap();
+
+        let mut v = PolicyV2::new("alice");
+        v.roles.insert("Speaker".into(), RoleV2 { permissions: Permission::SendMessage.bit(), position: 2 });
+        if !bob_roles.is_empty() {
+            v.assigned.insert("bob".into(), bob_roles.iter().map(|r| r.to_string()).collect());
+        }
+        let policy = Policy { v2: Some(v), ..policy() };
+        let mut a = Group::create(&alice, [5; 16], services(), policy, &Unverified).unwrap();
+        let id = hub.create(&alice.public_key(), &a.group_info(&alice).unwrap()).unwrap();
+        let kp = hub.claim_key_package(&bob.public_key()).unwrap();
+        let c = a.add(&alice, &[kp], &Unverified).unwrap();
+        let accepted = hub.commit(id, &c.commit, c.welcome).unwrap();
+        assert_eq!(accepted, Accepted { epoch: 1, notify: vec![alice.public_key()], welcomed: vec![bob.public_key()] });
+        a.confirm(&alice, &Unverified).unwrap();
+        let welcome = hub.welcomes(&bob.public_key()).pop().unwrap();
+        let b = Group::join(&bob, &welcome, &Unverified).unwrap();
+        World { hub, alice, a, bob, b, id }
     }
 
     /// Alice creates a group through the hub and adds Bob through it.
@@ -425,6 +462,29 @@ mod tests {
         let m = w.b.send(&w.bob, PRESENCE, b"typing").unwrap();
         assert_eq!(w.hub.relay(w.id, &m).unwrap().len(), 2);
         assert!(matches!(w.a.process(&w.alice, &m, &Unverified).unwrap(), Incoming::Message { .. }));
+    }
+
+    #[test]
+    fn v2_hub_post_refuses_unassigned_member() {
+        let mut w = world_v2(&[]);
+        // Bob's own door still lets him seal: the old rules are unchanged.
+        let rec = w.b.seal(&w.bob, NOTES, b"x").unwrap();
+        // The hub judges the v2 table, where the baseline lacks SendMessage.
+        assert!(matches!(w.hub.post(w.id, rec), Err(Error::NotAllowed(_))));
+    }
+
+    #[test]
+    fn v2_hub_post_accepts_speaker() {
+        let mut w = world_v2(&["Speaker"]);
+        let rec = w.b.seal(&w.bob, NOTES, b"x").unwrap();
+        assert!(w.hub.post(w.id, rec).is_ok());
+    }
+
+    #[test]
+    fn v2_hub_post_accepts_owner() {
+        let mut w = world_v2(&[]);
+        let rec = w.a.seal(&w.alice, NOTES, b"y").unwrap();
+        assert!(w.hub.post(w.id, rec).is_ok());
     }
 
     #[test]
