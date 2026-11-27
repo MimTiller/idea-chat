@@ -232,10 +232,19 @@ impl<S: Store, C: Credentials> Hub<S, C> {
 
     // === Records ===
 
-    /// Store a record, if its writer was a member when it was written, its
-    /// signature is theirs, and the policy lets them write it. Returns its
-    /// server sequence.
+    /// `post` at the system time.
     pub fn post(&mut self, group: GroupId, bytes: Vec<u8>) -> Result<u64> {
+        self.post_at(group, bytes, std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0))
+    }
+
+    /// Store a record, if its writer was a member when it was written, its
+    /// signature is theirs, and the policy lets them write it. A writer whose
+    /// v2 policy still lists a timeout past `now` is refused. Returns its
+    /// server sequence.
+    pub fn post_at(&mut self, group: GroupId, bytes: Vec<u8>, now: u64) -> Result<u64> {
         let t = self.group(group)?;
         let parsed = record::parse(&bytes)?;
         let h = parsed.header;
@@ -251,6 +260,21 @@ impl<S: Store, C: Credentials> Hub<S, C> {
         }
         let (user, key) = t.holder(h.epoch, h.sender)?;
         record::verify(&parsed, key)?;
+        // A v2 timeout is a clear-header check, no decryption: refuse the
+        // writer's records until their expiry passes. The owner is never
+        // timed out, so skip them. Lossy real-time traffic (voice, video,
+        // typing) is not decided yet: it is built nowhere, noted in SIGIL.md §3.
+        if h.kind == RecordKind::Data {
+            if let Some(v2) = &t.policy.v2 {
+                if user != &v2.owner {
+                    if let Some(&expiry) = v2.timeouts.get(user) {
+                        if now < expiry {
+                            return Err(Error::NotAllowed(format!("{user} is timed out until {expiry}")));
+                        }
+                    }
+                }
+            }
+        }
         let rules = t.policy.service(h.service);
         let role = t.policy.role_of(user);
         let allowed = match h.kind {
@@ -435,6 +459,27 @@ mod tests {
         World { hub, alice, a, bob, b, id }
     }
 
+    /// Alice's group with the whole v2 table supplied; the old rules come
+    /// from `policy()`. Lets a test set `timeouts` and friends directly.
+    fn world_v2_with(v: PolicyV2) -> World {
+        let mut hub = Hub::new(HUB, MemoryStore::default(), Unverified);
+        let alice = Device::new("alice").unwrap();
+        let bob = Device::new("bob").unwrap();
+        hub.publish_key_package(&bob.public_key(), bob.key_package().unwrap()).unwrap();
+
+        let policy = Policy { v2: Some(v), ..policy() };
+        let mut a = Group::create(&alice, [5; 16], services(), policy, &Unverified).unwrap();
+        let id = hub.create(&alice.public_key(), &a.group_info(&alice).unwrap()).unwrap();
+        let kp = hub.claim_key_package(&bob.public_key()).unwrap();
+        let c = a.add(&alice, &[kp], &Unverified).unwrap();
+        let accepted = hub.commit(id, &c.commit, c.welcome).unwrap();
+        assert_eq!(accepted, Accepted { epoch: 1, notify: vec![alice.public_key()], welcomed: vec![bob.public_key()] });
+        a.confirm(&alice, &Unverified).unwrap();
+        let welcome = hub.welcomes(&bob.public_key()).pop().unwrap();
+        let b = Group::join(&bob, &welcome, &Unverified).unwrap();
+        World { hub, alice, a, bob, b, id }
+    }
+
     /// Alice's group with a v2 table: the baseline grants no `ManageMembers`,
     /// and the `Moderator` role holds it. `bob_roles` names the roles Bob is
     /// assigned.
@@ -520,6 +565,39 @@ mod tests {
         let mut w = world_v2(&[]);
         let rec = w.a.seal(&w.alice, NOTES, b"y").unwrap();
         assert!(w.hub.post(w.id, rec).is_ok());
+    }
+
+    /// While `now < timeouts[bob]` the hub refuses bob's Data records even
+    /// though bob's own door still let him seal one (the old rules are
+    /// unchanged); at the expiry itself his record is accepted again. The
+    /// clock is injected, so no test sleeps.
+    #[test]
+    fn v2_timed_out_writers_are_refused_until_their_expiry() {
+        const T: u64 = 1_700_000_000;
+        let mut v = PolicyV2::new("alice");
+        v.roles.insert("Speaker".into(), RoleV2 { permissions: Permission::SendMessage.bit(), position: 2 });
+        v.assigned.insert("bob".into(), vec!["Speaker".into()]);
+        v.timeouts.insert("bob".into(), T);
+        let mut w = world_v2_with(v);
+        // Bob's own door still lets him seal: the old rules are unchanged.
+        let rec = w.b.seal(&w.bob, NOTES, b"x").unwrap();
+        assert!(matches!(w.hub.post_at(w.id, rec, T - 1), Err(Error::NotAllowed(_))));
+        // At the expiry the same kind of record is accepted; seal fresh in
+        // case the refused one had consumed its sequence.
+        let rec = w.b.seal(&w.bob, NOTES, b"y").unwrap();
+        assert!(w.hub.post_at(w.id, rec, T).is_ok());
+    }
+
+    /// The owner is never timed out: a v2 `timeouts` entry naming the owner
+    /// refuses nothing of hers.
+    #[test]
+    fn v2_the_owner_is_never_timed_out() {
+        const T: u64 = 1_700_000_000;
+        let mut v = PolicyV2::new("alice");
+        v.timeouts.insert("alice".into(), T);
+        let mut w = world_v2_with(v);
+        let rec = w.a.seal(&w.alice, NOTES, b"y").unwrap();
+        assert!(w.hub.post_at(w.id, rec, T - 1).is_ok());
     }
 
     /// The ban gate sits on the add, not on the key-package paths: a user in
