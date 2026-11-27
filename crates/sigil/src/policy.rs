@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use permissions::{Permission, PermissionSet, ALL, has};
+use permissions::roles::RoleTable;
 
 use crate::service::ServiceId;
 use crate::wire::{Reader, Writer};
@@ -240,7 +241,10 @@ impl Policy {
     /// a new role or changed permissions need `can_author_role` (a role
     /// may not carry a bit the author lacks; `IsAdmin` needs `IsAdmin`),
     /// and a changed position, a rename or a removal need `can_edit_role`
-    /// (strictly senior to the role, or the owner).
+    /// (strictly senior to the role, or the owner). The `assigned` diff is
+    /// judged per user: a role added to someone needs `can_grant`, and any
+    /// change to a user's whole role list needs `can_set_roles` (see
+    /// `assigned_ok`).
     fn extensions_ok(&self, v2: &PolicyV2, author: &UserId, change: &Change) -> bool {
         if !permissions::roles::can(v2, author, Permission::ManageRoles) {
             return false;
@@ -273,6 +277,35 @@ impl Policy {
                 next.roles.contains_key(name)
                     || permissions::roles::can_edit_role(v2, author, name)
             })
+            && self.assigned_ok(v2, author, &next)
+    }
+
+    /// The `assigned` diff of a policy change. The author's own power is
+    /// judged on the departing table — the one both sides already hold, so
+    /// it is decidable — but a role this same commit created does not exist
+    /// in that table yet, so what a role grants and where it sits is read
+    /// from the new table: `AssignView` merges the two. Every role added to
+    /// a user answers to `can_grant` (only below the author's rank, and
+    /// never carrying a bit the author lacks), and any user whose whole
+    /// role list changed answers to `can_set_roles`. The owner is never in
+    /// `assigned`, and neither gate can moderate the owner, so ownership is
+    /// left to transfer.
+    fn assigned_ok(&self, v2: &PolicyV2, author: &UserId, next: &PolicyV2) -> bool {
+        for (user, roles) in &next.assigned {
+            let old = v2.assigned.get(user).cloned().unwrap_or_default();
+            if old == *roles {
+                continue;
+            }
+            let view = AssignView { old: v2, new: next };
+            let granted: Vec<&String> = roles.iter().filter(|r| !old.contains(r)).collect();
+            if !granted.iter().all(|to| permissions::roles::can_grant(&view, author, user, to)) {
+                return false;
+            }
+            if !permissions::roles::can_set_roles(&view, author, user, roles) {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -726,6 +759,39 @@ impl permissions::roles::RoleTable for PolicyV2 {
 
     fn role_position(&self, role: &String) -> Option<i32> {
         self.roles.get(role).map(|r| r.position)
+    }
+}
+
+/// The view `assigned_ok` judges the ladder against: the departing table's
+/// membership (who is here, who the author is, the baseline) with the new
+/// table's role definitions, so a role this same commit creates is visible
+/// by its permissions and position.
+struct AssignView<'a> {
+    old: &'a PolicyV2,
+    new: &'a PolicyV2,
+}
+
+impl RoleTable for AssignView<'_> {
+    type Key = String;
+
+    fn owns(&self, user: &String) -> bool {
+        self.old.owns(user)
+    }
+
+    fn everyone(&self) -> PermissionSet {
+        self.old.everyone()
+    }
+
+    fn roles_held(&self, user: &String) -> Option<Vec<String>> {
+        self.old.roles_held(user)
+    }
+
+    fn role_permissions(&self, role: &String) -> PermissionSet {
+        self.new.roles.get(role).map(|r| r.permissions).unwrap_or(0)
+    }
+
+    fn role_position(&self, role: &String) -> Option<i32> {
+        self.new.roles.get(role).map(|r| r.position)
     }
 }
 

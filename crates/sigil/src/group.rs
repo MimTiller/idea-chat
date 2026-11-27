@@ -870,6 +870,63 @@ mod tests {
         assert!(a.change(&alice, services(), next).is_ok());
     }
 
+    /// A moderator may grant a role below their rank: bob (position 1) may
+    /// give carol the `Junior` role (position 2, `ManageMembers` only, a
+    /// subset of what bob carries).
+    #[test]
+    fn v2_moderator_grants_a_junior_role() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        let v = next.v2.as_mut().unwrap();
+        v.roles.insert(
+            "Junior".into(),
+            RoleV2 { permissions: Permission::ManageMembers.bit(), position: 2 },
+        );
+        v.assigned.insert("carol".into(), Vec::from(["Junior".into()]));
+        assert!(b.change(&bob, services(), next).is_ok());
+    }
+
+    /// A role may not sit above the granter: bob (top position 1) cannot
+    /// give dave the `Boss` role at position 0.
+    #[test]
+    fn v2_moderator_cannot_grant_a_role_above_its_rank() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        let v = next.v2.as_mut().unwrap();
+        v.roles.insert(
+            "Boss".into(),
+            RoleV2 { permissions: Permission::ManageMembers.bit(), position: 0 },
+        );
+        v.assigned.insert("dave".into(), Vec::from(["Boss".into()]));
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// Reaching sideways is not moderating: bob may not set roles on dave,
+    /// who holds the same `Moderator` role.
+    #[test]
+    fn v2_moderator_cannot_grant_to_a_peer() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().assigned.insert("dave".into(), Vec::from(["Moderator".into()]));
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// A role may not carry a bit the granter lacks: bob has no
+    /// `BanMembers`, so granting dave the `Basher` role that carries one is
+    /// refused.
+    #[test]
+    fn v2_moderator_cannot_grant_a_role_with_a_bit_it_lacks() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        let v = next.v2.as_mut().unwrap();
+        v.roles.insert(
+            "Basher".into(),
+            RoleV2 { permissions: Permission::BanMembers.bit(), position: 2 },
+        );
+        v.assigned.insert("dave".into(), Vec::from(["Basher".into()]));
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
     /// Processing a policy commit judges it with the new policy in view:
     /// the `Change` `process` hands to `check` carries the next policy as `next`.
     #[test]
