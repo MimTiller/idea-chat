@@ -437,6 +437,17 @@ impl Group {
         self.change(device, self.services.clone(), next)
     }
 
+    /// The policy commit of a manual unban: takes a copy of this group's
+    /// policy, removes `bans[user]` from its v2 table, and returns
+    /// `self.change(device, self.services.clone(), next)`, gated by the
+    /// same `can_ban` in `check_v2` as the ban. A ban never expires, so
+    /// this commit is the only way to lift one.
+    pub fn unban(&mut self, device: &Device, user: &str) -> Result<Commit> {
+        let mut next = self.policy.clone();
+        next.v2.as_mut().unwrap().bans.remove(user);
+        self.change(device, self.services.clone(), next)
+    }
+
     /// A commit that only refreshes this device's keys: what `rotate_every`
     /// asks for.
     pub fn rotate(&mut self, device: &Device) -> Result<Commit> {
@@ -1056,6 +1067,60 @@ mod tests {
     fn v2_plain_member_cannot_ban() {
         let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
         assert!(matches!(b.ban(&bob, "dave", "rude"), Err(Error::NotAllowed(_))));
+    }
+
+    /// The ban is reversed only by the manual unban commit: ban `bob`,
+    /// confirm, remove his seat, confirm, unban, confirm — then a fresh
+    /// key package for `bob` is added and he is a member again.
+    #[test]
+    fn v2_unban_reopens_the_door() {
+        let (alice, mut a, bob, mut b, carol, mut c, dave, mut d) = v2_group();
+        let bob2 = Device::new("bob").unwrap();
+        let c2 = a.add(&alice, &[bob2.key_package().unwrap()], &Unverified).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        let mut b2 = Group::join(&bob2, c2.welcome.as_ref().unwrap(), &Unverified).unwrap();
+        b.process(&bob, &c2.commit, &Unverified).unwrap();
+        c.process(&carol, &c2.commit, &Unverified).unwrap();
+        d.process(&dave, &c2.commit, &Unverified).unwrap();
+
+        let ban = a.ban(&alice, "bob", "rude").unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        b.process(&bob, &ban.commit, &Unverified).unwrap();
+        b2.process(&bob2, &ban.commit, &Unverified).unwrap();
+        c.process(&carol, &ban.commit, &Unverified).unwrap();
+        d.process(&dave, &ban.commit, &Unverified).unwrap();
+
+        let out = a.remove(&alice, &[&"bob".to_string()]).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        assert_eq!(b.process(&bob, &out.commit, &Unverified).unwrap(), Incoming::Removed);
+        assert_eq!(b2.process(&bob2, &out.commit, &Unverified).unwrap(), Incoming::Removed);
+        c.process(&carol, &out.commit, &Unverified).unwrap();
+        d.process(&dave, &out.commit, &Unverified).unwrap();
+
+        let unban = a.unban(&alice, "bob").unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        c.process(&carol, &unban.commit, &Unverified).unwrap();
+        d.process(&dave, &unban.commit, &Unverified).unwrap();
+
+        let bob3 = Device::new("bob").unwrap();
+        let in3 = a.add(&alice, &[bob3.key_package().unwrap()], &Unverified).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        assert!(a.people().contains_key("bob"));
+        let bob3g = Group::join(&bob3, in3.welcome.as_ref().unwrap(), &Unverified).unwrap();
+        assert!(bob3g.people().contains_key("bob"));
+        c.process(&carol, &in3.commit, &Unverified).unwrap();
+        d.process(&dave, &in3.commit, &Unverified).unwrap();
+        assert!(c.people().contains_key("bob"));
+        assert!(d.people().contains_key("bob"));
+    }
+
+    /// A member without the `BanMembers` bit cannot unban either: the
+    /// removal of the `bans` entry is judged by the same `can_ban` gate as
+    /// its addition, against the departing policy.
+    #[test]
+    fn v2_plain_member_cannot_unban() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with_ban();
+        assert!(matches!(b.unban(&bob, "dave"), Err(Error::NotAllowed(_))));
     }
 
     /// Nobody may time out the owner.
