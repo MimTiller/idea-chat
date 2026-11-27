@@ -576,7 +576,10 @@ pub struct PolicyV2 {
     pub assigned: BTreeMap<UserId, Vec<String>>,
     /// Banned users, with the reason they were banned.
     pub bans: BTreeMap<UserId, String>,
-    /// Timed-out users, with the unix-seconds expiry.
+    /// Timed-out users, with the unix-seconds expiry. Enforced for stored records
+    /// (the hub's `post`) and for a member's own client (`seal`, `send`); timeouts on
+    /// lossy real-time traffic (voice, video, typing) are an open decision and
+    /// nothing enforces them.
     pub timeouts: BTreeMap<UserId, u64>,
     /// Kept as a fast path: role names whose holders may change this
     /// table; derivable from the roles' permissions.

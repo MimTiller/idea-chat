@@ -1052,6 +1052,25 @@ mod tests {
         assert!(matches!(b.add(&bob, &[dave2.key_package().unwrap()], &Unverified), Err(Error::NotAllowed(_))));
     }
 
+    /// A user who is both banned and timed out is refused as banned: with only
+    /// the timeout the same add passes (a timeout never gates an add), so the
+    /// refusal can only be the `bans` entry.
+    #[test]
+    fn v2_ban_wins_over_timeout() {
+        let erin = Device::new("erin").unwrap();
+        let mut both = v2_policy();
+        let v = both.v2.as_mut().unwrap();
+        v.bans.insert("erin".into(), "spam".into());
+        v.timeouts.insert("erin".into(), u64::MAX);
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with(both);
+        assert!(matches!(b.add(&bob, &[erin.key_package().unwrap()], &Unverified), Err(Error::NotAllowed(_))));
+
+        let mut only_timeout = v2_policy();
+        only_timeout.v2.as_mut().unwrap().timeouts.insert("erin".into(), u64::MAX);
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with(only_timeout);
+        assert!(b.add(&bob, &[erin.key_package().unwrap()], &Unverified).is_ok());
+    }
+
     /// The same add passes once the `bans` entry is gone: the ban's refusal
     /// is the entry itself, not anything about `dave` or bob.
     #[test]

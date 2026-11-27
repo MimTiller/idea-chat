@@ -771,4 +771,38 @@ mod tests {
         let mod_ = action(&w, &w.bob, "records.prune", at(NOTES, 4), 12);
         assert_eq!(w.hub.act(&mod_, 12).unwrap(), Done::Pruned { service: NOTES, removed: 3 });
     }
+
+    /// Bans and timeouts in the table do not move who may prune: the same two
+    /// answers as `manage_members_prunes_records`, with a ban for someone else
+    /// and a timeout for Bob in the table.
+    #[test]
+    fn v2_bans_and_timeouts_do_not_change_prune_authority() {
+        let table = |bob_roles: &[&str]| {
+            let mut v = PolicyV2::new("alice");
+            v.roles.insert("Moderator".into(), RoleV2 { permissions: Permission::ManageMembers.bit() | Permission::SendMessage.bit(), position: 1 });
+            if !bob_roles.is_empty() {
+                v.assigned.insert("bob".into(), bob_roles.iter().map(|r| r.to_string()).collect());
+            }
+            v.bans.insert("erin".into(), "spam".into());
+            v.timeouts.insert("bob".into(), u64::MAX);
+            v
+        };
+        let mut w = world_v2_with(table(&[]));
+        for i in 0..3 {
+            let rec = w.a.seal(&w.alice, NOTES, &[i]).unwrap();
+            w.hub.post(w.id, rec).unwrap();
+        }
+        let no = action(&w, &w.bob, "records.prune", at(NOTES, 4), 10);
+        assert!(matches!(w.hub.act(&no, 10), Err(Error::NotAllowed(_))));
+        let yes = action(&w, &w.alice, "records.prune", at(NOTES, 4), 11);
+        assert_eq!(w.hub.act(&yes, 11).unwrap(), Done::Pruned { service: NOTES, removed: 3 });
+
+        let mut w = world_v2_with(table(&["Moderator"]));
+        for i in 0..3 {
+            let rec = w.a.seal(&w.alice, NOTES, &[i]).unwrap();
+            w.hub.post(w.id, rec).unwrap();
+        }
+        let mod_ = action(&w, &w.bob, "records.prune", at(NOTES, 4), 12);
+        assert_eq!(w.hub.act(&mod_, 12).unwrap(), Done::Pruned { service: NOTES, removed: 3 });
+    }
 }
