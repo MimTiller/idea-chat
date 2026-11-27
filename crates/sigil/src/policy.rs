@@ -278,6 +278,7 @@ impl Policy {
                     || permissions::roles::can_edit_role(v2, author, name)
             })
             && self.assigned_ok(v2, author, &next)
+            && self.moderations_ok(v2, author, &next)
     }
 
     /// The `assigned` diff of a policy change. The author's own power is
@@ -306,6 +307,30 @@ impl Policy {
             }
         }
         true
+    }
+
+    /// The `bans` and `timeouts` diffs of a policy change. Adding or
+    /// removing a ban answers to `can_ban` — the `BanMembers` bit, strictly
+    /// senior to the target, the owner always — and setting or clearing a
+    /// timeout answers to `can_timeout`. Both refuse the owner: they are
+    /// moved by transfer, never by moderation.
+    fn moderations_ok(&self, v2: &PolicyV2, author: &UserId, next: &PolicyV2) -> bool {
+        next.bans.iter().all(|(user, _)| {
+            v2.bans.contains_key(user)
+                || permissions::roles::can_ban(v2, author, user)
+        })
+            && v2.bans.keys().all(|user| {
+                next.bans.contains_key(user)
+                    || permissions::roles::can_ban(v2, author, user)
+            })
+            && next.timeouts.iter().all(|(user, _)| {
+                v2.timeouts.contains_key(user)
+                    || permissions::roles::can_timeout(v2, author, user)
+            })
+            && v2.timeouts.keys().all(|user| {
+                next.timeouts.contains_key(user)
+                    || permissions::roles::can_timeout(v2, author, user)
+            })
     }
 
     pub fn encode(&self) -> Vec<u8> {

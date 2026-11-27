@@ -772,16 +772,14 @@ mod tests {
         Policy { v2: Some(v), ..Policy::new("alice") }
     }
 
-    /// Alice's group with four in it at the same epoch, under a v2-carrying
-    /// policy: `alice` owns it, `bob` holds the `Moderator` role
-    /// (`ManageMembers` | `ManageRoles`, position 1), and `carol` and `dave`
-    /// are plain members with no roles.
-    fn v2_group() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+    /// Alice's group with four in it at the same epoch, under `base`: `alice`
+    /// owns it, and `bob`, `carol` and `dave` are members.
+    fn v2_group_with(base: Policy) -> (Device, Group, Device, Group, Device, Group, Device, Group) {
         let alice = Device::new("alice").unwrap();
         let bob = Device::new("bob").unwrap();
         let carol = Device::new("carol").unwrap();
         let dave = Device::new("dave").unwrap();
-        let mut a = Group::create(&alice, [9; 16], services(), v2_policy(), &Unverified).unwrap();
+        let mut a = Group::create(&alice, [9; 16], services(), base, &Unverified).unwrap();
         let join = |g: &mut Group, dev: &Device, member: &Device| {
             let c = g.add(dev, &[member.key_package().unwrap()], &Unverified).unwrap();
             g.confirm(dev, &Unverified).unwrap();
@@ -797,6 +795,60 @@ mod tests {
         b.process(&bob, &dave_in, &Unverified).unwrap();
         c.process(&carol, &dave_in, &Unverified).unwrap();
         (alice, a, bob, b, carol, c, dave, d)
+    }
+
+    fn v2_group() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        v2_group_with(v2_policy())
+    }
+
+    /// The `v2_policy` group, with `dave` already banned in the departing
+    /// policy (seat removal is a separate concern; the gate sees only the
+    /// table). `bob` carries no moderation bits here.
+    fn v2_group_with_ban() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        let mut base = v2_policy();
+        base.v2.as_mut().unwrap().bans.insert("dave".into(), "rude".into());
+        v2_group_with(base)
+    }
+
+    /// As `v2_group_with_ban`, but `bob`'s `Moderator` also carries
+    /// `BanMembers` and `TimeoutMembers`, so his unban passes the same
+    /// `can_ban` gate.
+    fn v2_group_with_ban_and_bits() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        let mut base = v2_policy();
+        let v = base.v2.as_mut().unwrap();
+        v.roles.get_mut("Moderator").unwrap().permissions
+            |= Permission::BanMembers.bit() | Permission::TimeoutMembers.bit();
+        v.bans.insert("dave".into(), "rude".into());
+        v2_group_with(base)
+    }
+
+    /// The `v2_policy` group, with `dave` already timed out in the
+    /// departing policy. `bob` carries no moderation bits here.
+    fn v2_group_with_timeout() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        let mut base = v2_policy();
+        base.v2.as_mut().unwrap().timeouts.insert("dave".into(), 2_000_000_000);
+        v2_group_with(base)
+    }
+
+    /// As `v2_group_with_timeout`, but `bob`'s `Moderator` also carries the
+    /// moderation bits, so his clear-timeout passes the same `can_timeout`
+    /// gate.
+    fn v2_group_with_timeout_and_bits() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        let mut base = v2_policy();
+        let v = base.v2.as_mut().unwrap();
+        v.roles.get_mut("Moderator").unwrap().permissions
+            |= Permission::BanMembers.bit() | Permission::TimeoutMembers.bit();
+        v.timeouts.insert("dave".into(), 2_000_000_000);
+        v2_group_with(base)
+    }
+
+    /// The `v2_policy` group, with the `Moderator` role also carrying the
+    /// moderation bits `BanMembers` and `TimeoutMembers`.
+    fn v2_group_with_bits() -> (Device, Group, Device, Group, Device, Group, Device, Group) {
+        let mut base = v2_policy();
+        let role = base.v2.as_mut().unwrap().roles.get_mut("Moderator").unwrap();
+        role.permissions |= Permission::BanMembers.bit() | Permission::TimeoutMembers.bit();
+        v2_group_with(base)
     }
 
     /// A plain member of a v2 group (no roles) has no `ManageMembers` bit, so the policy refuses their add.
@@ -827,6 +879,113 @@ mod tests {
     fn v2_senior_removes_junior() {
         let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
         assert!(b.remove(&bob, &["carol"]).is_ok());
+    }
+
+    /// Nobody may ban the owner: the owner is moved by transfer, never by
+    /// a ban.
+    #[test]
+    fn v2_nobody_bans_the_owner() {
+        let (alice, mut a, bob, mut b, _carol, mut c, _dave, _d) = v2_group_with_bits();
+        for (dev, g) in [(alice, &mut a), (bob, &mut b)] {
+            let mut next = v2_policy();
+            next.v2.as_mut().unwrap().bans.insert("alice".into(), "owner".into());
+            assert!(matches!(g.change(&dev, services(), next), Err(Error::NotAllowed(_))));
+            g.discard(&dev).unwrap();
+        }
+    }
+
+    /// The `BanMembers` bit, strictly senior to the target: bob (carrying
+    /// it) may ban plain members, and a plain member may not.
+    #[test]
+    fn v2_ban_needs_the_bit_and_rank() {
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group_with_bits();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().bans.insert("carol".into(), "rude".into());
+        assert!(b.change(&bob, services(), next.clone()).is_ok());
+        b.discard(&bob).unwrap();
+        assert!(matches!(c.change(&carol, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// The bit alone is not enough at a peer's rank: dave holds
+    /// `Moderator` with `BanMembers`, yet bob may not ban dave.
+    #[test]
+    fn v2_moderator_cannot_ban_a_peer() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with_bits();
+        let mut next = v2_policy();
+        let v = next.v2.as_mut().unwrap();
+        v.roles.get_mut("Moderator").unwrap().permissions
+            |= Permission::BanMembers.bit() | Permission::TimeoutMembers.bit();
+        v.assigned.insert("dave".into(), Vec::from(["Moderator".into()]));
+        v.bans.insert("dave".into(), "peer".into());
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// Removing a ban — the manual unban — is a policy commit the same
+    /// `can_ban` gate decides: bob (carrying the bit) may unban dave.
+    #[test]
+    fn v2_unban_needs_can_ban() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with_ban_and_bits();
+        let next = v2_policy();
+        assert!(b.change(&bob, services(), next).is_ok());
+    }
+
+    /// Without the `BanMembers` bit bob may not unban either: the same gate
+    /// covers adding and removing a ban.
+    #[test]
+    fn v2_unban_needs_the_bit() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with_ban();
+        let next = v2_policy();
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// Nobody may time out the owner.
+    #[test]
+    fn v2_nobody_times_out_the_owner() {
+        let (alice, mut a, bob, mut b, _carol, mut c, _dave, _d) = v2_group_with_bits();
+        for (dev, g) in [(alice, &mut a), (bob, &mut b)] {
+            let mut next = v2_policy();
+            next.v2.as_mut().unwrap().timeouts.insert("alice".into(), 2_000_000_000);
+            assert!(matches!(g.change(&dev, services(), next), Err(Error::NotAllowed(_))));
+            g.discard(&dev).unwrap();
+        }
+    }
+
+    /// The `TimeoutMembers` bit, strictly senior to the target: bob (carrying
+    /// it) may time out a plain member, and a plain member may not.
+    #[test]
+    fn v2_timeout_needs_the_bit_and_rank() {
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group_with_bits();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().timeouts.insert("carol".into(), 2_000_000_000);
+        assert!(b.change(&bob, services(), next.clone()).is_ok());
+        b.discard(&bob).unwrap();
+        assert!(matches!(c.change(&carol, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// The bit alone is not enough at a peer's rank: dave holds `Moderator`
+    /// with `TimeoutMembers`, yet bob may not time dave out.
+    #[test]
+    fn v2_moderator_cannot_timeout_a_peer() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with_bits();
+        let mut next = v2_policy();
+        let v = next.v2.as_mut().unwrap();
+        v.roles.get_mut("Moderator").unwrap().permissions
+            |= Permission::BanMembers.bit() | Permission::TimeoutMembers.bit();
+        v.assigned.insert("dave".into(), Vec::from(["Moderator".into()]));
+        v.timeouts.insert("dave".into(), 2_000_000_000);
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// Clearing a timeout is a policy commit the same `can_timeout` gate
+    /// decides: bob (carrying the bit, strictly senior) may clear dave's,
+    /// and a plain member may not.
+    #[test]
+    fn v2_clear_timeout_needs_can_timeout() {
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group_with_timeout_and_bits();
+        let next = v2_policy();
+        assert!(b.change(&bob, services(), next.clone()).is_ok());
+        b.discard(&bob).unwrap();
+        assert!(matches!(c.change(&carol, services(), next), Err(Error::NotAllowed(_))));
     }
 
     /// A role may not carry a bit the author lacks: bob (no `BanMembers`)
