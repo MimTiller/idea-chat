@@ -829,6 +829,47 @@ mod tests {
         assert!(b.remove(&bob, &["carol"]).is_ok());
     }
 
+    /// A role may not carry a bit the author lacks: bob (no `BanMembers`)
+    /// cannot create a role with one.
+    #[test]
+    fn v2_moderator_cannot_author_a_role_with_bits_it_lacks() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().roles.insert(
+            "Boss".into(),
+            RoleV2 { permissions: Permission::BanMembers.bit(), position: 2 },
+        );
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// Editing a role at or above the author's own rank is refused: bob
+    /// (top position 1) cannot move the `Moderator` role up to position 0.
+    #[test]
+    fn v2_moderator_cannot_edit_a_role_at_its_own_rank() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().roles.get_mut("Moderator").unwrap().position = 0;
+        assert!(matches!(b.change(&bob, services(), next), Err(Error::NotAllowed(_))));
+    }
+
+    /// The owner stands above the ladder: alice may create a role carrying
+    /// bits no role holds and move the `Moderator` role up.
+    #[test]
+    fn v2_owner_authors_and_edits_roles() {
+        let (alice, mut a, _bob, _b, _carol, _c, _dave, _d) = v2_group();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().roles.insert(
+            "Boss".into(),
+            RoleV2 { permissions: Permission::IsAdmin.bit(), position: 0 },
+        );
+        assert!(a.change(&alice, services(), next.clone()).is_ok());
+        // `change` leaves its commit pending; clear it before the next one.
+        a.discard(&alice).unwrap();
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().roles.get_mut("Moderator").unwrap().position = 0;
+        assert!(a.change(&alice, services(), next).is_ok());
+    }
+
     /// Processing a policy commit judges it with the new policy in view:
     /// the `Change` `process` hands to `check` carries the next policy as `next`.
     #[test]

@@ -192,7 +192,7 @@ impl Policy {
     pub fn check(&self, change: &Change) -> Result<()> {
         if let Some(v2) = &self.v2 {
             for (author, p) in &change.proposals {
-                self.check_v2(v2, author, p)?;
+                self.check_v2(v2, change, author, p)?;
             }
             return Ok(());
         }
@@ -214,7 +214,7 @@ impl Policy {
     /// by the named-role ladder instead of the old role-set gates. Judged
     /// against the policy this epoch departs with (`self.v2`), so a commit
     /// cannot act on power a newer policy would grant.
-    fn check_v2(&self, v2: &PolicyV2, author: &UserId, p: &Proposal) -> Result<()> {
+    fn check_v2(&self, v2: &PolicyV2, change: &Change, author: &UserId, p: &Proposal) -> Result<()> {
         let ok = match p {
             // Adding someone needs the `ManageMembers` bit; the owner holds
             // it, whoever holds the `Moderator` role does.
@@ -222,15 +222,57 @@ impl Policy {
             // Removing: leaving is always allowed, or the author may moderate
             // the target (above their rank on the ladder).
             Proposal::Remove(target) => author == target || permissions::roles::can_moderate(v2, author, target),
-            // Placeholder: policy changes go to the owner or whoever holds
-            // `ManageRoles`. Later tasks replace this with the finer gates.
-            Proposal::Extensions => permissions::roles::RoleTable::owns(v2, author) || permissions::roles::can(v2, author, Permission::ManageRoles),
+            // Policy changes: the commit's new table, when it carries one,
+            // is judged role by role against this one (the epoch departs
+            // with, so power the new table would grant never acts).
+            Proposal::Extensions => self.extensions_ok(v2, author, change),
         };
         if ok {
             Ok(())
         } else {
             Err(Error::NotAllowed(format!("{author} may not {p:?}")))
         }
+    }
+
+    /// The `Extensions` gate on a v2 table: `ManageRoles` on the departing
+    /// table buys the change, and — when the commit carries the new table —
+    /// each role diffed against the departing one answers to the ladder:
+    /// a new role or changed permissions need `can_author_role` (a role
+    /// may not carry a bit the author lacks; `IsAdmin` needs `IsAdmin`),
+    /// and a changed position, a rename or a removal need `can_edit_role`
+    /// (strictly senior to the role, or the owner).
+    fn extensions_ok(&self, v2: &PolicyV2, author: &UserId, change: &Change) -> bool {
+        if !permissions::roles::can(v2, author, Permission::ManageRoles) {
+            return false;
+        }
+        let Some(next) = change.next().and_then(|n| n.v2.as_ref()).cloned() else {
+            return true;
+        };
+        next.roles.iter().all(|(name, new)| {
+            match v2.roles.get(name.as_str()) {
+                Some(old) if old.permissions == new.permissions
+                    && old.position == new.position => true,
+                Some(old) => {
+                    // Moved bits or rank: each axis that moved must
+                    // pass its own gate.
+                    (old.permissions == new.permissions
+                        || permissions::roles::can_author_role(v2, author, new.permissions))
+                        && (old.position == new.position
+                            || permissions::roles::can_edit_role(v2, author, name))
+                }
+                None => {
+                    // A role the departing table lacks: fresh, or a
+                    // rename (the old name is judged by the removal
+                    // arm). A new role sits at the bottom of the
+                    // ladder, so only the bits matter.
+                    permissions::roles::can_author_role(v2, author, new.permissions)
+                }
+            }
+        })
+            && v2.roles.keys().all(|name| {
+                next.roles.contains_key(name)
+                    || permissions::roles::can_edit_role(v2, author, name)
+            })
     }
 
     pub fn encode(&self) -> Vec<u8> {
