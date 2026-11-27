@@ -175,11 +175,23 @@ struct Holder {
 /// Who held which leaf in an epoch.
 type Roster = HashMap<u32, Holder>;
 
+/// A reliable message this member's client refused because the group's
+/// policy forbade it: the sender, the permission the sender lacked, and the
+/// epoch it was judged under.
+#[derive(Debug, Clone)]
+pub struct AuditEntry {
+    pub sender: UserId,
+    pub rule: String,
+    pub epoch: u64,
+}
+
 pub struct Group {
     mls: MlsGroup,
     id: GroupId,
     services: Services,
     policy: Policy,
+    /// The reliable messages this client dropped under policy, in order.
+    audit: Vec<AuditEntry>,
     /// The state key of every (stateful service, epoch) this device can read.
     keys: HashMap<(ServiceId, u64), StateKey>,
     /// From each epoch on, until the next entry.
@@ -291,7 +303,7 @@ impl Group {
     fn start(device: &Device, mls: MlsGroup, creds: &impl Credentials) -> Result<Group> {
         let id: GroupId = mls.group_id().as_slice().try_into().map_err(|_| Error::Malformed("group id"))?;
         let (services, policy) = read_extensions(mls.extensions())?;
-        let mut g = Group { mls, id, services, policy, keys: HashMap::new(), rosters: BTreeMap::new(), seqs: HashMap::new(), pending_adds: false, last_change: None };
+        let mut g = Group { mls, id, services, policy, audit: Vec::new(), keys: HashMap::new(), rosters: BTreeMap::new(), seqs: HashMap::new(), pending_adds: false, last_change: None };
         g.entered_epoch(device, creds)?;
         Ok(g)
     }
@@ -310,6 +322,12 @@ impl Group {
 
     pub fn policy(&self) -> &Policy {
         &self.policy
+    }
+
+    /// The reliable messages this client dropped because the policy forbade
+    /// them, in the order they arrived.
+    pub fn audit_log(&self) -> &[AuditEntry] {
+        &self.audit
     }
 
     /// The people in the group now, with each one's leaves.
@@ -476,7 +494,14 @@ impl Group {
                 if self.services.get(service)?.kind != Kind::Reliable {
                     return Err(Error::NotAllowed(format!("service {service} is not reliable realtime")));
                 }
-                if !self.policy.service(service).may_send.contains(self.policy.role_of(&author)) {
+                let may_send = match &self.policy.v2 {
+                    Some(v2) => permissions::roles::can(v2, &author, permissions::Permission::SendMessage),
+                    None => self.policy.service(service).may_send.contains(self.policy.role_of(&author)),
+                };
+                if !may_send {
+                    // A reliable message the policy forbids is dropped, and the
+                    // drop is recorded: the sender, the bit they lacked, the epoch.
+                    self.audit.push(AuditEntry { sender: author.clone(), rule: "SendMessage".into(), epoch });
                     return Err(Error::NotAllowed(format!("{author} may not send on {service}")));
                 }
                 Ok(Incoming::Message { service, sender: author, bytes: app.into_bytes() })
@@ -1169,5 +1194,38 @@ mod tests {
         assert_eq!(seen.proposals, vec![("alice".into(), Change1::Extensions)]);
         let n = seen.next.as_ref().expect("the commit carried its next policy");
         assert_eq!(n.role_of("bob"), Role::Admin);
+    }
+
+    /// In a v2 group whose `everyone` carries no `SendMessage` bit, carol's
+    /// own door (the old rule, default all) still lets her send, but bob's
+    /// `process` refuses her message by the `SendMessage` bit and logs the
+    /// drop.
+    #[test]
+    fn process_drops_a_reliable_message_the_v2_policy_forbids_and_logs_it() {
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group();
+        let m = c.send(&carol, PRESENCE, b"hi").unwrap();
+        assert!(matches!(b.process(&bob, &m, &Unverified), Err(Error::NotAllowed(_))));
+        let log = b.audit_log();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].sender, "carol");
+        assert_eq!(log[0].rule, "SendMessage");
+        assert_eq!(log[0].epoch, b.epoch());
+    }
+
+    /// The same group, but carol holds a role carrying `SendMessage`: bob's
+    /// `process` accepts her message and logs nothing.
+    #[test]
+    fn process_accepts_a_reliable_message_the_v2_policy_allows_without_logging() {
+        let mut base = v2_policy();
+        let v = base.v2.as_mut().unwrap();
+        v.roles.insert("Scribe".into(), RoleV2 { permissions: Permission::SendMessage.bit(), position: 2 });
+        v.assigned.insert("carol".into(), Vec::from(["Scribe".into()]));
+        let (_alice, _a, bob, mut b, carol, mut c, _dave, _d) = v2_group_with(base);
+        let m = c.send(&carol, PRESENCE, b"hi").unwrap();
+        assert_eq!(
+            b.process(&bob, &m, &Unverified).unwrap(),
+            Incoming::Message { service: PRESENCE, sender: "carol".into(), bytes: b"hi".to_vec() }
+        );
+        assert!(b.audit_log().is_empty());
     }
 }

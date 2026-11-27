@@ -36,7 +36,7 @@ pub mod record;
 pub mod service;
 mod wire;
 
-pub use group::{Commit, Credentials, Device, Group, Incoming, Unverified};
+pub use group::{AuditEntry, Commit, Credentials, Device, Group, Incoming, Unverified};
 pub use keys::StateKey;
 pub use policy::{Policy, Role};
 pub use service::{Kind, Service, ServiceId, Services};
