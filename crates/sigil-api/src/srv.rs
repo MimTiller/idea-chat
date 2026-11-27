@@ -83,22 +83,22 @@ pub fn refused(e: sigil::Error) -> Failure {
         E::NotAllowed(m) if m.starts_with("stale") => fail(ApiError::Stale),
         E::NotAllowed(m) | E::Credential(m) => forbidden(m),
         E::Malformed(what) => invalid(format!("malformed {what}")),
-        E::Unauthentic => forbidden("a signature didn't verify"),
-        E::UnknownService(id) => invalid(format!("no service {id} in that group")),
-        E::NoKey { .. } => invalid("no key for that"),
-        E::Replay => forbidden("already used"),
-        E::Expired => forbidden("expired"),
-        E::WrongAudience => forbidden("meant for another server"),
+        E::Unauthentic => forbidden("the signature did not verify."),
+        E::UnknownService(id) => invalid(format!("no service {id} in that group.")),
+        E::NoKey { .. } => invalid("the server has no key for that."),
+        E::Replay => forbidden("that action has already been used."),
+        E::Expired => forbidden("that action has expired."),
+        E::WrongAudience => forbidden("that action was meant for another server."),
         E::Mls(m) => invalid(m),
     }
 }
 
 fn bytes(text: &str, what: &str) -> Result<Vec<u8>, Failure> {
-    b64::decode(text).ok_or_else(|| invalid(format!("{what} is not base64url")))
+    b64::decode(text).ok_or_else(|| invalid(format!("the {what} is not base64url.")))
 }
 
 fn group_id(text: &str) -> Result<GroupId, Failure> {
-    hex::decode(text).and_then(|b| b.try_into().ok()).ok_or_else(|| invalid("a group id is 32 hex digits"))
+    hex::decode(text).and_then(|b| b.try_into().ok()).ok_or_else(|| invalid("a group id is 32 hex digits."))
 }
 
 /// The device a session stands for.
@@ -114,7 +114,7 @@ fn member(hub: &SigilHub, group: GroupId, device: &DeviceId) -> Result<(), Failu
     if hub.is_member(group, device) {
         Ok(())
     } else {
-        Err(forbidden("this device isn't in that group"))
+        Err(forbidden("only members of the group may do that."))
     }
 }
 
@@ -301,7 +301,7 @@ pub mod ops {
 
     pub fn relay_ticket(me: &DeviceId, group: &str, service: ServiceId) -> Result<RelayTicket, Failure> {
         let gid = group_id(group)?;
-        let relay = app().relay.as_ref().ok_or_else(|| fail(ApiError::Unavailable { message: "this server runs no relay".into() }))?;
+        let relay = app().relay.as_ref().ok_or_else(|| fail(ApiError::Unavailable { message: "this server runs no relay.".into() }))?;
         let hub = hub();
         member(&hub, gid, me)?;
         let grant = relay
@@ -312,7 +312,10 @@ pub mod ops {
                 hub.role(gid, me),
                 now_ms(),
             )
-            .map_err(|e| forbidden(format!("{e:?}")))?;
+            .map_err(|e| forbidden(match e {
+                sigil_relay::Refused::NotLossy => "that service isn't relayed; only a lossy one may get a relay ticket.",
+                sigil_relay::Refused::NotAMember => "only members of the group may get a relay ticket.",
+            }))?;
         Ok(RelayTicket { url: relay.url.clone(), cert_hash: relay.cert_hash.clone(), room: sigil_relay::room(&gid, service), grant })
     }
 }
