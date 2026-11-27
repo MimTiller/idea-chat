@@ -294,9 +294,9 @@ mod tests {
 
     #[test]
     fn a_v2_signer_counts_as_the_role_their_policy_carries() {
-        // A policy decoded from a version-2 buffer: its role-set table comes
-        // from the bridge (owner, holders of a `ManageMembers` role as
-        // `Admin`), so the trust rule's `or_any_of` judges them by that.
+        // A policy decoded from a version-2 buffer: its bridged role table
+        // (from `PolicyV2::from_v2`: the owner, holders of a `ManageMembers`
+        // role as `Admin`) is what `evaluate`'s role_of closure judges by.
         let mut v2 = PolicyV2::new("alice");
         v2.assigned.insert("bob".into(), vec!["Moderator".into()]);
         let p = Policy::decode(&v2.encode()).unwrap();
