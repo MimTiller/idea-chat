@@ -421,6 +421,22 @@ impl Group {
         Ok(Commit { commit: commit.tls_serialize_detached().map_err(mls)?, welcome: welcome.map(|w| w.tls_serialize_detached()).transpose().map_err(mls)? })
     }
 
+    /// The policy commit of a ban: takes a copy of this group's policy,
+    /// inserts `bans[user] = reason` into its v2 table, and returns
+    /// `self.change(device, self.services.clone(), next)`, gated by
+    /// `can_ban` in `check_v2`. The ban needs a second commit, the removal,
+    /// and it cannot be built in the same call: a commit is built, the hub
+    /// accepts it, and only then does `Group::confirm` move to the new
+    /// epoch, so a second commit built before `confirm` conflicts with the
+    /// pending one. The removal is the caller's next step: after the ban
+    /// commit is confirmed, `remove(device, &[user])` — which already
+    /// removes every device of the user.
+    pub fn ban(&mut self, device: &Device, user: &str, reason: &str) -> Result<Commit> {
+        let mut next = self.policy.clone();
+        next.v2.as_mut().unwrap().bans.insert(user.to_string(), reason.to_string());
+        self.change(device, self.services.clone(), next)
+    }
+
     /// A commit that only refreshes this device's keys: what `rotate_every`
     /// asks for.
     pub fn rotate(&mut self, device: &Device) -> Result<Commit> {
@@ -999,6 +1015,47 @@ mod tests {
         let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
         let dave2 = Device::new("dave").unwrap();
         assert!(b.add(&bob, &[dave2.key_package().unwrap()], &Unverified).is_ok());
+    }
+
+    /// The ban: the owner's policy commit, confirmed, then the removal
+    /// commit that `ban` leaves to the caller. `bob` sits with two
+    /// devices; the removal takes both, the roster holds none of his
+    /// leaves, and his add is refused by the `bans` entry.
+    #[test]
+    fn v2_ban_is_a_policy_commit_then_removal() {
+        let (alice, mut a, bob, mut b, carol, mut c, dave, mut d) = v2_group();
+        let bob2 = Device::new("bob").unwrap();
+        let c2 = a.add(&alice, &[bob2.key_package().unwrap()], &Unverified).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        let mut b2 = Group::join(&bob2, c2.welcome.as_ref().unwrap(), &Unverified).unwrap();
+        b.process(&bob, &c2.commit, &Unverified).unwrap();
+        c.process(&carol, &c2.commit, &Unverified).unwrap();
+        d.process(&dave, &c2.commit, &Unverified).unwrap();
+
+        let ban = a.ban(&alice, "bob", "rude").unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        b.process(&bob, &ban.commit, &Unverified).unwrap();
+        b2.process(&bob2, &ban.commit, &Unverified).unwrap();
+        c.process(&carol, &ban.commit, &Unverified).unwrap();
+        d.process(&dave, &ban.commit, &Unverified).unwrap();
+
+        let out = a.remove(&alice, &["bob"]).unwrap();
+        a.confirm(&alice, &Unverified).unwrap();
+        assert_eq!(b.process(&bob, &out.commit, &Unverified).unwrap(), Incoming::Removed);
+        assert_eq!(b2.process(&bob2, &out.commit, &Unverified).unwrap(), Incoming::Removed);
+        c.process(&carol, &out.commit, &Unverified).unwrap();
+        d.process(&dave, &out.commit, &Unverified).unwrap();
+
+        assert!(!a.people().contains_key("bob"));
+        let bob3 = Device::new("bob").unwrap();
+        assert!(matches!(a.add(&alice, &[bob3.key_package().unwrap()], &Unverified), Err(Error::NotAllowed(_))));
+    }
+
+    /// A plain member's `ban` is refused at the door: no `BanMembers`.
+    #[test]
+    fn v2_plain_member_cannot_ban() {
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group();
+        assert!(matches!(b.ban(&bob, "dave", "rude"), Err(Error::NotAllowed(_))));
     }
 
     /// Nobody may time out the owner.
