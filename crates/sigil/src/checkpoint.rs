@@ -208,7 +208,7 @@ pub fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::Roles;
+    use crate::policy::{Policy, PolicyV2, Roles};
 
     fn state() -> BTreeMap<Vec<u8>, Vec<u8>> {
         BTreeMap::from([(b"a".to_vec(), b"one".to_vec()), (b"b".to_vec(), b"two".to_vec()), (b"c".to_vec(), b"three".to_vec())])
@@ -290,5 +290,32 @@ mod tests {
         let Trust::Disputed { roots } = t else { panic!("expected a dispute") };
         assert_eq!(roots[&other], BTreeSet::from(["c".to_string()]));
         assert_eq!(roots[&r].len(), 2);
+    }
+
+    #[test]
+    fn a_v2_signer_counts_as_the_role_their_policy_carries() {
+        // A policy decoded from a version-2 buffer: its role-set table comes
+        // from the bridge (owner, holders of a `ManageMembers` role as
+        // `Admin`), so the trust rule's `or_any_of` judges them by that.
+        let mut v2 = PolicyV2::new("alice");
+        v2.assigned.insert("bob".into(), vec!["Moderator".into()]);
+        let p = Policy::decode(&v2.encode()).unwrap();
+        assert!(p.v2.is_some());
+        let role_of = |u: &str| p.role_of(u);
+        assert_eq!(role_of("alice"), Role::Owner);
+        assert_eq!(role_of("bob"), Role::Admin);
+        assert_eq!(role_of("carol"), Role::Member); // unassigned
+
+        let r = [1; 32];
+        let rule = TrustRule { people: 2, or_any_of: Roles::of(&[Role::Admin]) };
+        // The v2 policy's Moderator-role signer counts.
+        assert_eq!(evaluate(&r, &[(("bob".into(), r))], rule, &role_of, 5), Trust::Trusted);
+        // An unassigned one does not.
+        assert_eq!(evaluate(&r, &[(("carol".into(), r))], rule, &role_of, 5), Trust::Pending { have: 1, need: 2 });
+        // The version-1 path is unchanged.
+        let v1 = Policy::new("alice");
+        let v1_role = |u: &str| v1.role_of(u);
+        assert_eq!(evaluate(&r, &[(("alice".into(), r))], rule, &v1_role, 5), Trust::Pending { have: 1, need: 2 });
+        assert_eq!(evaluate(&r, &[(("bob".into(), r))], rule, &v1_role, 5), Trust::Pending { have: 1, need: 2 });
     }
 }
