@@ -569,10 +569,21 @@ impl Group {
         Ok(out)
     }
 
-    fn may_send(&self, device: &Device, service: ServiceId, kind: Kind) -> Result<()> {
+    fn may_send(&self, device: &Device, service: ServiceId, kind: Kind, now: u64) -> Result<()> {
         let svc = self.services.get(service)?;
         if svc.kind != kind {
             return Err(Error::NotAllowed(format!("{} is not a {kind:?} service", svc.name)));
+        }
+        if let Some(v2) = &self.policy.v2 {
+            // A v2 timeout refuses this member's outgoing traffic until the
+            // expiry passes; the owner is never timed out.
+            if device.user != v2.owner {
+                if let Some(&expiry) = v2.timeouts.get(&device.user) {
+                    if now < expiry {
+                        return Err(Error::NotAllowed(format!("{} is timed out until {}", device.user, expiry)));
+                    }
+                }
+            }
         }
         if !self.policy.service(service).may_send.contains(self.policy.role_of(&device.user)) {
             return Err(Error::NotAllowed(format!("{} may not send on {}", device.user, svc.name)));
@@ -580,15 +591,32 @@ impl Group {
         Ok(())
     }
 
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
     /// Seal a data record for a stateful service, for the server to store.
     pub fn seal(&mut self, device: &Device, service: ServiceId, body: &[u8]) -> Result<Vec<u8>> {
-        self.may_send(device, service, Kind::Stateful)?;
+        self.seal_at(device, service, body, Self::now())
+    }
+
+    /// As `seal`, at a known time (unix seconds).
+    pub fn seal_at(&mut self, device: &Device, service: ServiceId, body: &[u8], now: u64) -> Result<Vec<u8>> {
+        self.may_send(device, service, Kind::Stateful, now)?;
         self.write(device, service, RecordKind::Data, body)
     }
 
     /// Seal a protocol record (checkpoint or cosign) for a stateful service.
     pub fn seal_kind(&mut self, device: &Device, service: ServiceId, kind: RecordKind, body: &[u8]) -> Result<Vec<u8>> {
-        self.may_send(device, service, Kind::Stateful)?;
+        self.seal_kind_at(device, service, kind, body, Self::now())
+    }
+
+    /// As `seal_kind`, at a known time (unix seconds).
+    pub fn seal_kind_at(&mut self, device: &Device, service: ServiceId, kind: RecordKind, body: &[u8], now: u64) -> Result<Vec<u8>> {
+        self.may_send(device, service, Kind::Stateful, now)?;
         self.write(device, service, kind, body)
     }
 
@@ -635,7 +663,12 @@ impl Group {
 
     /// Encrypt a reliable realtime message (an MLS application message).
     pub fn send(&mut self, device: &Device, service: ServiceId, bytes: &[u8]) -> Result<Vec<u8>> {
-        self.may_send(device, service, Kind::Reliable)?;
+        self.send_at(device, service, bytes, Self::now())
+    }
+
+    /// As `send`, at a known time (unix seconds).
+    pub fn send_at(&mut self, device: &Device, service: ServiceId, bytes: &[u8], now: u64) -> Result<Vec<u8>> {
+        self.may_send(device, service, Kind::Reliable, now)?;
         self.mls.set_aad(service.to_be_bytes().to_vec());
         let out = self.mls.create_message(&device.provider, &device.signer, bytes).map_err(mls)?;
         self.mls.set_aad(Vec::new());
@@ -1112,6 +1145,32 @@ mod tests {
         d.process(&dave, &in3.commit, &Unverified).unwrap();
         assert!(c.people().contains_key("bob"));
         assert!(d.people().contains_key("bob"));
+    }
+
+    /// A timed-out member's outgoing records are refused until the expiry
+    /// passes, and accepted once it does.
+    #[test]
+    fn v2_timed_out_member_cannot_send_until_expiry() {
+        const T: u64 = 2_000_000_000;
+        let mut base = v2_policy();
+        base.v2.as_mut().unwrap().timeouts.insert("bob".into(), T);
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with(base.clone());
+        assert!(matches!(b.seal_at(&bob, NOTES, b"muted", T - 1), Err(Error::NotAllowed(_))));
+        assert!(b.seal_at(&bob, NOTES, b"back", T).is_ok());
+        let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with(base);
+        assert!(matches!(b.send_at(&bob, PRESENCE, b"typing", T - 1), Err(Error::NotAllowed(_))));
+        assert!(b.send_at(&bob, PRESENCE, b"typing", T).is_ok());
+    }
+
+    /// The owner is never refused by a timeout, even one named for them.
+    #[test]
+    fn v2_owner_is_never_timed_out() {
+        const T: u64 = 2_000_000_000;
+        let mut base = v2_policy();
+        base.v2.as_mut().unwrap().timeouts.insert("alice".into(), T);
+        let (alice, mut a, _bob, _b, _carol, _c, _dave, _d) = v2_group_with(base);
+        assert!(a.seal_at(&alice, NOTES, b"the owner", T - 1).is_ok());
+        assert!(a.send_at(&alice, PRESENCE, b"the owner", T - 1).is_ok());
     }
 
     /// A member without the `BanMembers` bit cannot unban either: the

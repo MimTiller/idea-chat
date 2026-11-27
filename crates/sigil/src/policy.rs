@@ -1089,6 +1089,13 @@ mod tests {
     }
 
     #[test]
+    fn v2_timeout_does_not_block_leaving() {
+        let mut p = Policy { v2: Some(PolicyV2::new("alice")), ..Policy::new("alice") };
+        p.v2.as_mut().unwrap().timeouts.insert("bob".into(), 2_000_000_000);
+        assert!(p.check(&change("bob", Proposal::Remove("bob".into()))).is_ok());
+    }
+
+    #[test]
     fn v2_ladder_effective() {
         let p = ladder();
         let (owner, top, nobody) = ("owner".to_string(), "top".to_string(), "nobody".to_string());
