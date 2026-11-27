@@ -319,7 +319,15 @@ impl<S: Store, C: Credentials> Hub<S, C> {
             return Err(Error::Malformed("action body"));
         }
         let role = t.policy.role_of(&user);
-        let moderator = t.policy.may_remove.contains(role);
+        // A v2-carrying policy is judged by the ladder: `ManageMembers` in the
+        // issuer's effective set, the owner holding all of it; otherwise the
+        // old `may_remove` rule. `records.prune` takes the same value.
+        let moderator = t
+            .policy
+            .v2
+            .as_ref()
+            .map(|v2| permissions::roles::can(v2, &user, permissions::Permission::ManageMembers))
+            .unwrap_or_else(|| t.policy.may_remove.contains(role));
         let done = match action.kind.as_str() {
             // Body: service ‖ server sequence of the record.
             "record.delete" => {
@@ -411,6 +419,33 @@ mod tests {
 
         let mut v = PolicyV2::new("alice");
         v.roles.insert("Speaker".into(), RoleV2 { permissions: Permission::SendMessage.bit(), position: 2 });
+        if !bob_roles.is_empty() {
+            v.assigned.insert("bob".into(), bob_roles.iter().map(|r| r.to_string()).collect());
+        }
+        let policy = Policy { v2: Some(v), ..policy() };
+        let mut a = Group::create(&alice, [5; 16], services(), policy, &Unverified).unwrap();
+        let id = hub.create(&alice.public_key(), &a.group_info(&alice).unwrap()).unwrap();
+        let kp = hub.claim_key_package(&bob.public_key()).unwrap();
+        let c = a.add(&alice, &[kp], &Unverified).unwrap();
+        let accepted = hub.commit(id, &c.commit, c.welcome).unwrap();
+        assert_eq!(accepted, Accepted { epoch: 1, notify: vec![alice.public_key()], welcomed: vec![bob.public_key()] });
+        a.confirm(&alice, &Unverified).unwrap();
+        let welcome = hub.welcomes(&bob.public_key()).pop().unwrap();
+        let b = Group::join(&bob, &welcome, &Unverified).unwrap();
+        World { hub, alice, a, bob, b, id }
+    }
+
+    /// Alice's group with a v2 table: the baseline grants no `ManageMembers`,
+    /// and the `Moderator` role holds it. `bob_roles` names the roles Bob is
+    /// assigned.
+    fn world_v2_roles(bob_roles: &[&str]) -> World {
+        let mut hub = Hub::new(HUB, MemoryStore::default(), Unverified);
+        let alice = Device::new("alice").unwrap();
+        let bob = Device::new("bob").unwrap();
+        hub.publish_key_package(&bob.public_key(), bob.key_package().unwrap()).unwrap();
+
+        let mut v = PolicyV2::new("alice");
+        v.roles.insert("Moderator".into(), RoleV2 { permissions: Permission::ManageMembers.bit() | Permission::SendMessage.bit(), position: 1 });
         if !bob_roles.is_empty() {
             v.assigned.insert("bob".into(), bob_roles.iter().map(|r| r.to_string()).collect());
         }
@@ -567,5 +602,60 @@ mod tests {
         // Bob is a member, not trusted by the checkpoint rule alone.
         let no = action(&w, &w.bob, "records.prune", at(NOTES, 4), 21);
         assert!(matches!(w.hub.act(&no, 21), Err(Error::NotAllowed(_))));
+    }
+
+    /// On a v2 table the delete door is the `ManageMembers` bit: an
+    /// unassigned member is refused, a role holder and the owner pass, and
+    /// the author's own record is always theirs.
+    #[test]
+    fn manage_members_deletes_records() {
+        let mut w = world_v2_roles(&[]);
+        let rec = w.a.seal(&w.alice, NOTES, b"alice's").unwrap();
+        let alices = w.hub.post(w.id, rec).unwrap();
+        // Bob holds no roles and no `ManageMembers`: Alice's record is not
+        // his to delete.
+        let no = action(&w, &w.bob, "record.delete", at(NOTES, alices), 10);
+        assert!(matches!(w.hub.act(&no, 10), Err(Error::NotAllowed(_))));
+
+        let mut w = world_v2_roles(&["Moderator"]);
+        let rec = w.a.seal(&w.alice, NOTES, b"alice's").unwrap();
+        let alices = w.hub.post(w.id, rec).unwrap();
+        let rec = w.b.seal(&w.bob, NOTES, b"bob's").unwrap();
+        let seq = w.hub.post(w.id, rec).unwrap();
+        // Bob's own record is his, and the `Moderator` role holds
+        // `ManageMembers`, so Alice's is too.
+        let yes = action(&w, &w.bob, "record.delete", at(NOTES, seq), 11);
+        assert_eq!(w.hub.act(&yes, 11).unwrap(), Done::Deleted { service: NOTES, seq });
+        let mod_ = action(&w, &w.bob, "record.delete", at(NOTES, alices), 12);
+        assert_eq!(w.hub.act(&mod_, 12).unwrap(), Done::Deleted { service: NOTES, seq: alices });
+        // Alice, the owner, deletes anything left.
+        let rec = w.b.seal(&w.bob, NOTES, b"again").unwrap();
+        let seq = w.hub.post(w.id, rec).unwrap();
+        let own = action(&w, &w.alice, "record.delete", at(NOTES, seq), 13);
+        assert_eq!(w.hub.act(&own, 13).unwrap(), Done::Deleted { service: NOTES, seq });
+    }
+
+    /// On a v2 table the prune door takes the same value as the delete door:
+    /// the `ManageMembers` bit, or the owner, not the checkpoint rule alone.
+    #[test]
+    fn manage_members_prunes_records() {
+        let mut w = world_v2_roles(&[]);
+        for i in 0..3 {
+            let rec = w.a.seal(&w.alice, NOTES, &[i]).unwrap();
+            w.hub.post(w.id, rec).unwrap();
+        }
+        // Bob holds no roles: the checkpoint rule alone does not let him.
+        let no = action(&w, &w.bob, "records.prune", at(NOTES, 4), 10);
+        assert!(matches!(w.hub.act(&no, 10), Err(Error::NotAllowed(_))));
+        let yes = action(&w, &w.alice, "records.prune", at(NOTES, 4), 11);
+        assert_eq!(w.hub.act(&yes, 11).unwrap(), Done::Pruned { service: NOTES, removed: 3 });
+
+        let mut w = world_v2_roles(&["Moderator"]);
+        for i in 0..3 {
+            let rec = w.a.seal(&w.alice, NOTES, &[i]).unwrap();
+            w.hub.post(w.id, rec).unwrap();
+        }
+        let mod_ = action(&w, &w.bob, "records.prune", at(NOTES, 4), 12);
+        assert_eq!(w.hub.act(&mod_, 12).unwrap(), Done::Pruned { service: NOTES, removed: 3 });
     }
 }
