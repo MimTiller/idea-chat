@@ -965,6 +965,58 @@ mod tests {
         assert!(matches!(c.add(&carol, &[erin.key_package().unwrap()], &Unverified), Err(Error::NotAllowed(_))));
     }
 
+    /// The ladder's six most important refusals each name the rule they
+    /// failed and who may do the thing: a plain member's add and removal of
+    /// a peer, a Moderator changing a role beyond their rank, a plain
+    /// member's ban, and a timed-out member's send (the hub's matching
+    /// refusal is pinned in sigil-server's `v2_hub_post_refusal_names_the_rule`).
+    /// The assertions pin the permission names, not the whole sentences.
+    #[test]
+    fn v2_refusals_say_what_is_refused_and_who_may() {
+        const T: u64 = 2_000_000_000;
+        let (_alice, _a, bob, mut b, carol, mut c, dave, mut d) = v2_group();
+        // carol holds no roles, so no `ManageMembers` bit: the door refuses
+        // her add ...
+        let erin = Device::new("erin").unwrap();
+        let Err(Error::NotAllowed(msg)) = c.add(&carol, &[erin.key_package().unwrap()], &Unverified) else {
+            panic!("carol's add should be refused");
+        };
+        assert!(msg.contains("Manage Members"), "{msg}");
+        // ... and her removal of a peer at her own rank.
+        let Err(Error::NotAllowed(msg)) = c.remove(&carol, &["dave"]) else {
+            panic!("carol's remove should be refused");
+        };
+        assert!(msg.contains("Manage Members"), "{msg}");
+        // bob holds `ManageRoles`, but the departing table lacks a role
+        // carrying `ManageSpaceSettings`, and a fresh role sits at the
+        // bottom of the ladder: his change is refused by the rank gate.
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().roles.insert(
+            "Space".into(),
+            RoleV2 { permissions: Permission::ManageSpaceSettings.bit(), position: 1 },
+        );
+        let Err(Error::NotAllowed(msg)) = b.change(&bob, services(), next) else {
+            panic!("bob's role change should be refused");
+        };
+        assert!(msg.contains("senior to that role"), "{msg}");
+        // A plain member may not ban: the `BanMembers` bit is named.
+        let mut next = v2_policy();
+        next.v2.as_mut().unwrap().bans.insert("dave".into(), "rude".into());
+        let Err(Error::NotAllowed(msg)) = c.change(&carol, services(), next) else {
+            panic!("carol's ban should be refused");
+        };
+        assert!(msg.contains("Ban Members"), "{msg}");
+        // A timed-out member's send names the rule that lifts the timeout.
+        let mut base = v2_policy();
+        base.v2.as_mut().unwrap().timeouts.insert("dave".into(), T);
+        let (_, _, _, _, _, _, dave, mut d) = v2_group_with(base);
+        let Err(Error::NotAllowed(msg)) = d.seal_at(&dave, NOTES, b"muted", T - 1) else {
+            panic!("dave's timed-out send should be refused");
+        };
+        assert!(msg.contains("timed out"), "{msg}");
+        assert!(msg.contains("Timeout Members"), "{msg}");
+    }
+
     /// The `Moderator` role carries `ManageMembers`, so bob may add someone.
     #[test]
     fn v2_moderator_can_add() {

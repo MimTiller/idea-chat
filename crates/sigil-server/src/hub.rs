@@ -294,7 +294,10 @@ impl<S: Store, C: Credentials> Hub<S, C> {
             RecordKind::Link | RecordKind::Cosign => true,
         };
         if !allowed {
-            return Err(Error::NotAllowed(format!("{user} may not write {:?} records on {}", h.kind, svc.name)));
+            return Err(Error::NotAllowed(format!(
+                "{user} may not write {:?} records on {}; only members with the Send Messages permission may write",
+                h.kind, svc.name
+            )));
         }
         Ok(self.store.append(group, h.service, bytes))
     }
@@ -553,6 +556,18 @@ mod tests {
         let rec = w.b.seal(&w.bob, NOTES, b"x").unwrap();
         // The hub judges the v2 table, where the baseline lacks SendMessage.
         assert!(matches!(w.hub.post(w.id, rec), Err(Error::NotAllowed(_))));
+    }
+
+    /// The hub's refusal names the rule it failed: a v2 table without
+    /// `SendMessage` says who may write, not just that the writer may not.
+    #[test]
+    fn v2_hub_post_refusal_names_the_rule() {
+        let mut w = world_v2(&[]);
+        let rec = w.b.seal(&w.bob, NOTES, b"x").unwrap();
+        let Err(Error::NotAllowed(msg)) = w.hub.post(w.id, rec) else {
+            panic!("bob's post should be refused");
+        };
+        assert!(msg.contains("Send Messages"), "{msg}");
     }
 
     #[test]
