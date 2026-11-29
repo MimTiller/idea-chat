@@ -46,7 +46,7 @@ pub async fn sigil_live(mut ch: server::Socket<Up, Down>, ticket: String) -> Res
 
     let a = app();
     let Some(device) = check_ticket(&a.live_secret, &ticket, now_ms()) else {
-        let _ = ch.send(Down::Refused { reason: "signed out".into() }).await;
+        let _ = ch.send(Down::Refused { reason: "This live ticket is invalid or has expired.".into() }).await;
         return Ok(());
     };
     let (conn, mut pushes) = a.router.register(device.clone());
