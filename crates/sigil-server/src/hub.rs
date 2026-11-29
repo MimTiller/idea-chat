@@ -269,7 +269,9 @@ impl<S: Store, C: Credentials> Hub<S, C> {
                 if user != &v2.owner {
                     if let Some(&expiry) = v2.timeouts.get(user) {
                         if now < expiry {
-                            return Err(Error::NotAllowed(format!("{user} is timed out until {expiry}")));
+                            return Err(Error::NotAllowed(format!(
+                                "That member is timed out until {expiry}; only a member with the Timeout Members permission, senior to them, can lift the timeout."
+                            )));
                         }
                     }
                 }

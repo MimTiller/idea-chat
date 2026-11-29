@@ -580,7 +580,9 @@ impl Group {
             if device.user != v2.owner {
                 if let Some(&expiry) = v2.timeouts.get(&device.user) {
                     if now < expiry {
-                        return Err(Error::NotAllowed(format!("{} is timed out until {}", device.user, expiry)));
+                        return Err(Error::NotAllowed(format!(
+                            "That member is timed out until {expiry}; only a member with the Timeout Members permission, senior to them, can lift the timeout."
+                        )));
                     }
                 }
             }
@@ -1174,7 +1176,13 @@ mod tests {
         let mut base = v2_policy();
         base.v2.as_mut().unwrap().timeouts.insert("bob".into(), T);
         let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with(base.clone());
-        assert!(matches!(b.seal_at(&bob, NOTES, b"muted", T - 1), Err(Error::NotAllowed(_))));
+        assert_eq!(
+            match b.seal_at(&bob, NOTES, b"muted", T - 1) {
+                Err(Error::NotAllowed(why)) => why,
+                other => panic!("expected NotAllowed, got {other:?}"),
+            },
+            "That member is timed out until 2000000000; only a member with the Timeout Members permission, senior to them, can lift the timeout."
+        );
         assert!(b.seal_at(&bob, NOTES, b"back", T).is_ok());
         let (_alice, _a, bob, mut b, _carol, _c, _dave, _d) = v2_group_with(base);
         assert!(matches!(b.send_at(&bob, PRESENCE, b"typing", T - 1), Err(Error::NotAllowed(_))));

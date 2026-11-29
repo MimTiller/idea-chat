@@ -290,26 +290,47 @@ impl Policy {
     /// against the policy this epoch departs with (`self.v2`), so a commit
     /// cannot act on power a newer policy would grant.
     fn check_v2(&self, v2: &PolicyV2, change: &Change, author: &UserId, p: &Proposal) -> Result<()> {
-        let ok = match p {
+        let why = match p {
             // Adding someone needs the `ManageMembers` bit; the owner holds
             // it, whoever holds the `Moderator` role does. A user in the
             // departing policy's `bans` is refused outright — a ban never
             // expires and lifts only through a policy commit that removes
             // it.
-            Proposal::Add(user) => !v2.bans.contains_key(user)
-                && permissions::roles::can(v2, author, Permission::ManageMembers),
+            Proposal::Add(user) => {
+                if v2.bans.contains_key(user) {
+                    Some(
+                        "That user is banned from the group; only a member senior to them with the Ban Members permission can lift the ban."
+                            .to_string(),
+                    )
+                } else if !permissions::roles::can(v2, author, Permission::ManageMembers) {
+                    Some(
+                        "Only members with the Manage Members permission may add members."
+                            .to_string(),
+                    )
+                } else {
+                    None
+                }
+            }
             // Removing: leaving is always allowed, or the author may moderate
             // the target (above their rank on the ladder).
-            Proposal::Remove(target) => author == target || permissions::roles::can_moderate(v2, author, target),
+            Proposal::Remove(target) => {
+                if author == target || permissions::roles::can_moderate(v2, author, target) {
+                    None
+                } else {
+                    Some(
+                        "Only members with the Manage Members permission, senior to that member, may remove members."
+                            .to_string(),
+                    )
+                }
+            }
             // Policy changes: the commit's new table, when it carries one,
-            // is judged role by role against this one (the epoch departs
+            // is judged rule by rule against this one (the epoch departs
             // with, so power the new table would grant never acts).
             Proposal::Extensions => self.extensions_ok(v2, author, change),
         };
-        if ok {
-            Ok(())
-        } else {
-            Err(Error::NotAllowed(format!("{author} may not {p:?}")))
+        match why {
+            Some(why) => Err(Error::NotAllowed(why)),
+            None => Ok(()),
         }
     }
 
@@ -327,15 +348,16 @@ impl Policy {
     /// judged per user: a role added to someone needs `can_grant`, and any
     /// change to a user's whole role list needs `can_set_roles` (see
     /// `assigned_ok`).
-    fn extensions_ok(&self, v2: &PolicyV2, author: &UserId, change: &Change) -> bool {
+    fn extensions_ok(&self, v2: &PolicyV2, author: &UserId, change: &Change) -> Option<String> {
         // No new table carried: nothing to diff, and the epoch's table
         // may not change hands silently, so only the owner.
         let Some(next) = change.next().and_then(|n| n.v2.as_ref()).cloned() else {
-            return v2.owner == *author;
+            return (v2.owner != *author)
+                .then(|| "Only the owner may change the group's policy.".to_string());
         };
         // A changed owner is the current owner's only.
         if v2.owner != next.owner && v2.owner != *author {
-            return false;
+            return Some("Only the owner may hand the group to someone else.".to_string());
         }
         // `everyone`, `may_change_policy` and the `services` table answer
         // to `ManageSpaceSettings` (SIGIL.md §3, the SUSPECTED mapping —
@@ -346,17 +368,26 @@ impl Policy {
             || v2.services != next.services)
             && !permissions::roles::can(v2, author, Permission::ManageSpaceSettings)
         {
-            return false;
+            return Some(
+                "Only members with the Manage Space Settings permission may change the group's settings."
+                    .to_string(),
+            );
         }
         if v2.roles != next.roles
             && !permissions::roles::can(v2, author, Permission::ManageRoles)
         {
-            return false;
+            return Some(
+                "Only members with the Manage Roles permission may change the group's roles."
+                    .to_string(),
+            );
         }
-        next.roles.iter().all(|(name, new)| {
-            match v2.roles.get(name.as_str()) {
+        for (name, new) in &next.roles {
+            let ok = match v2.roles.get(name.as_str()) {
                 Some(old) if old.permissions == new.permissions
-                    && old.position == new.position => true,
+                    && old.position == new.position =>
+                {
+                    true
+                }
                 Some(old) => {
                     // Moved bits or rank: each axis that moved must
                     // pass its own gate.
@@ -372,14 +403,25 @@ impl Policy {
                     // ladder, so only the bits matter.
                     permissions::roles::can_author_role(v2, author, new.permissions)
                 }
+            };
+            if !ok {
+                return Some(
+                    "Only members with the Manage Roles permission, senior to that role, may change its powers and rank."
+                        .to_string(),
+                );
             }
-        })
-            && v2.roles.keys().all(|name| {
-                next.roles.contains_key(name)
-                    || permissions::roles::can_edit_role(v2, author, name)
-            })
-            && self.assigned_ok(v2, author, &next)
-            && self.moderations_ok(v2, author, &next)
+        }
+        for name in v2.roles.keys() {
+            if !next.roles.contains_key(name)
+                && !permissions::roles::can_edit_role(v2, author, name)
+            {
+                return Some(
+                    "Only members with the Manage Roles permission, senior to that role, may remove a role."
+                        .to_string(),
+                );
+            }
+        }
+        self.assigned_ok(v2, author, &next).or_else(|| self.moderations_ok(v2, author, &next))
     }
 
     /// The `assigned` diff of a policy change. The author's own power is
@@ -392,7 +434,7 @@ impl Policy {
     /// role list changed answers to `can_set_roles`. The owner is never in
     /// `assigned`, and neither gate can moderate the owner, so ownership is
     /// left to transfer.
-    fn assigned_ok(&self, v2: &PolicyV2, author: &UserId, next: &PolicyV2) -> bool {
+    fn assigned_ok(&self, v2: &PolicyV2, author: &UserId, next: &PolicyV2) -> Option<String> {
         for (user, roles) in &next.assigned {
             let old = v2.assigned.get(user).cloned().unwrap_or_default();
             if old == *roles {
@@ -401,13 +443,19 @@ impl Policy {
             let view = AssignView { old: v2, new: next };
             let granted: Vec<&String> = roles.iter().filter(|r| !old.contains(r)).collect();
             if !granted.iter().all(|to| permissions::roles::can_grant(&view, author, user, to)) {
-                return false;
+                return Some(
+                    "Only members with the Manage Roles permission, senior to that member, may grant that role."
+                        .to_string(),
+                );
             }
             if !permissions::roles::can_set_roles(&view, author, user, roles) {
-                return false;
+                return Some(
+                    "Only members with the Manage Roles permission, senior to that member, may change that member's roles."
+                        .to_string(),
+                );
             }
         }
-        true
+        None
     }
 
     /// The `bans` and `timeouts` diffs of a policy change. Adding or
@@ -415,23 +463,27 @@ impl Policy {
     /// senior to the target, the owner always — and setting or clearing a
     /// timeout answers to `can_timeout`. Both refuse the owner: they are
     /// moved by transfer, never by moderation.
-    fn moderations_ok(&self, v2: &PolicyV2, author: &UserId, next: &PolicyV2) -> bool {
-        next.bans.iter().all(|(user, _)| {
-            v2.bans.contains_key(user)
-                || permissions::roles::can_ban(v2, author, user)
-        })
-            && v2.bans.keys().all(|user| {
-                next.bans.contains_key(user)
-                    || permissions::roles::can_ban(v2, author, user)
-            })
-            && next.timeouts.iter().all(|(user, _)| {
-                v2.timeouts.contains_key(user)
-                    || permissions::roles::can_timeout(v2, author, user)
-            })
-            && v2.timeouts.keys().all(|user| {
-                next.timeouts.contains_key(user)
-                    || permissions::roles::can_timeout(v2, author, user)
-            })
+    fn moderations_ok(&self, v2: &PolicyV2, author: &UserId, next: &PolicyV2) -> Option<String> {
+        for user in next.bans.keys().chain(v2.bans.keys()) {
+            let added_or_lifted = (next.bans.contains_key(user)) != (v2.bans.contains_key(user));
+            if added_or_lifted && !permissions::roles::can_ban(v2, author, user) {
+                return Some(
+                    "Only members with the Ban Members permission, senior to that member, can ban or lift a ban."
+                        .to_string(),
+                );
+            }
+        }
+        for user in next.timeouts.keys().chain(v2.timeouts.keys()) {
+            let set_or_cleared = (next.timeouts.contains_key(user))
+                != (v2.timeouts.contains_key(user));
+            if set_or_cleared && !permissions::roles::can_timeout(v2, author, user) {
+                return Some(
+                    "Only members with the Timeout Members permission, senior to that member, can time a member out or lift a timeout."
+                        .to_string(),
+                );
+            }
+        }
+        None
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -1096,6 +1148,123 @@ mod tests {
         let mut p = Policy { v2: Some(PolicyV2::new("alice")), ..Policy::new("alice") };
         p.v2.as_mut().unwrap().timeouts.insert("bob".into(), 2_000_000_000);
         assert!(p.check(&change("bob", Proposal::Remove("bob".into()))).is_ok());
+    }
+
+    /// The v2 ladder refusals are user-facing sentences, each naming the rule
+    /// it failed and who may do the thing — not a bare "may not".
+    #[test]
+    fn v2_gates_name_the_rule_that_refused() {
+        let why = |r: Result<()>| match r {
+            Err(Error::NotAllowed(why)) => why,
+            other => panic!("expected NotAllowed, got {other:?}"),
+        };
+        let mut v = ladder();
+        v.bans.insert("nobody".into(), "rude".into());
+        let pol = |v: PolicyV2| Policy { v2: Some(v), ..Policy::new("owner") };
+        let ext = |committer: &str, next: PolicyV2| Change {
+            committer: committer.into(),
+            proposals: vec![(committer.into(), Proposal::Extensions)],
+            next: Some(Policy { v2: Some(next), ..Policy::new("owner") }),
+        };
+
+        // A banned user id is refused a re-add, whoever holds the bit.
+        assert_eq!(
+            why(pol(v.clone()).check(&change("top", Proposal::Add("nobody".into()))).map(|_| ())),
+            "That user is banned from the group; only a member senior to them with the Ban Members permission can lift the ban."
+        );
+        // An unassigned member may not add.
+        assert_eq!(
+            why(pol(v.clone()).check(&change("nobody", Proposal::Add("fresh".into()))).map(|_| ())),
+            "Only members with the Manage Members permission may add members."
+        );
+        // A member may not remove a peer at their own rank.
+        assert_eq!(
+            why(pol(v.clone()).check(&change("mid", Proposal::Remove("mid_peer".into()))).map(|_| ())),
+            "Only members with the Manage Members permission, senior to that member, may remove members."
+        );
+        // An epoch whose table is not being handed over: only the owner.
+        assert_eq!(
+            why(pol(v.clone()).check(&Change { committer: "top".into(), proposals: vec![("top".into(), Proposal::Extensions)], next: None }).map(|_| ())),
+            "Only the owner may change the group's policy."
+        );
+        // A changed owner is the owner's alone.
+        {
+            let mut n = v.clone();
+            n.owner = "bob".into();
+            assert_eq!(why(pol(v.clone()).check(&ext("top", n)).map(|_| ())), "Only the owner may hand the group to someone else.");
+        }
+        // `everyone` answers to ManageSpaceSettings.
+        {
+            let mut n = v.clone();
+            n.everyone = 1;
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("top", n)).map(|_| ())),
+                "Only members with the Manage Space Settings permission may change the group's settings."
+            );
+        }
+        // A role table answers to ManageRoles.
+        {
+            let mut n = v.clone();
+            n.roles.insert("Boss".into(), RoleV2 { permissions: Permission::BanMembers.bit(), position: 3 });
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("top", n)).map(|_| ())),
+                "Only members with the Manage Roles permission may change the group's roles."
+            );
+        }
+        // A role gaining a bit the author lacks: powers-and-rank gate.
+        {
+            let mut n = v.clone();
+            n.roles.get_mut("Top").unwrap().permissions |= Permission::BanMembers.bit();
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("mid", n)).map(|_| ())),
+                "Only members with the Manage Roles permission, senior to that role, may change its powers and rank."
+            );
+        }
+        // Dropping a role at or above the author's own rank: the removal gate.
+        {
+            let mut n = v.clone();
+            n.roles.remove("Top");
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("mid", n)).map(|_| ())),
+                "Only members with the Manage Roles permission, senior to that role, may remove a role."
+            );
+        }
+        // Granting a role: the grant gate.
+        {
+            let mut n = v.clone();
+            n.assigned.insert("nobody".into(), vec!["Top".into()]);
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("top", n)).map(|_| ())),
+                "Only members with the Manage Roles permission, senior to that member, may grant that role."
+            );
+        }
+        // Stripping a member's roles: the set-roles gate.
+        {
+            let mut n = v.clone();
+            n.assigned.insert("mid".into(), Vec::new());
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("top", n)).map(|_| ())),
+                "Only members with the Manage Roles permission, senior to that member, may change that member's roles."
+            );
+        }
+        // Adding a ban: the ban gate.
+        {
+            let mut n = v.clone();
+            n.bans.insert("low".into(), "rude".into());
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("mid", n)).map(|_| ())),
+                "Only members with the Ban Members permission, senior to that member, can ban or lift a ban."
+            );
+        }
+        // Setting a timeout: the timeout gate.
+        {
+            let mut n = v.clone();
+            n.timeouts.insert("low".into(), 2_000_000_000);
+            assert_eq!(
+                why(pol(v.clone()).check(&ext("mid", n)).map(|_| ())),
+                "Only members with the Timeout Members permission, senior to that member, can time a member out or lift a timeout."
+            );
+        }
     }
 
     #[test]
