@@ -15,6 +15,7 @@
 //! `chat_api`'s `gifs` module); with neither set, search is not configured.
 
 mod mail;
+mod smtp;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
