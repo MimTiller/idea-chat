@@ -271,6 +271,14 @@ All in `chat-api/src/spaces.rs`, guarded by `perms.rs` rules.
 - **update_role** (~227): role must exist in the space;
   `can_edit_role` (hierarchy: "You can't edit a role above your own.") and
   again `can_author_role` on the new set ("You can't grant powers you do not have.").
+- **move_role(space, role, position)**: role must exist in the space;
+  `can_edit_role` ("You can't move a role above your own.") and then
+  `reaches_role` on the target position, so a member may only move a role to a
+  position strictly below their own top rank ("You can't move a role to or
+  above your own rank.") — the owner is exempt. Lower `position` is more senior.
+  Two roles may share a position, so a swap is two calls. Test
+  `moving_a_role_needs_the_bit_and_a_target_below_the_movers_rank` and the db
+  readback in `roles_are_created_named_and_deleted_with_their_holders`.
 - **delete_role** (~251): `can_edit_role` — the same reach as editing
   (test `deleting_a_role_uses_the_same_reach_as_editing_it`). Holders drop
   the role: `chat-db/src/spaces.rs::delete_role` (~283) strips the id from
