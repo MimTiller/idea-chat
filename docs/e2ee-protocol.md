@@ -439,6 +439,91 @@ brings (§5.3).
 - Server-side bans still work and still matter: the server can stop serving a
   person. It cannot let anyone in.
 
+### 9.1 The ladder gates
+
+Every member holds the identical policy table, so a policy-change commit is
+checked against the policy it **departs** — the one both sides already hold.
+The new table is only the payload; judging it against itself would be
+undecidable. The committer's effective mask is `ALL` for the owner, else
+`everyone` plus the union of the held roles' permissions
+(`effective` in `permissions`), and each gate below is a bit test on that
+mask plus a rank rule, from `roles.rs`:
+
+- **Any policy change at all** needs `ManageRoles` in the committer's mask,
+  except: owner/everyone/ban/timeout entries — including removing them —
+  need `ManageSpaceSettings` instead. The old `may_change_policy` list is
+  kept on the wire as a fast path and must agree with the bits; a policy
+  carrying a v2 table is judged by the gates, a version-1 policy behaves
+  exactly as before.
+- **Creating or editing a role** is `can_author_role` / `can_edit_role`:
+  the new (or edited) role may carry no bit the committer lacks — a role
+  cannot hold `IsAdmin` unless the committer holds it. Editing reaches
+  strictly junior positions (`reaches_role`); the committer's own and
+  senior positions stay out of reach.
+- **Assigning or clearing roles** is `can_grant` / `can_set_roles`: the
+  target must sit strictly below the committer on the ladder
+  (`reaches`, rank = the minimum position over the assigned roles, none
+  means the bottom), and the roles given may carry no bit the committer
+  lacks.
+- **Kicking** a member and **banning / timing out** a person are
+  `can_moderate` / `can_ban` / `can_timeout`: the matching bit plus `reaches`
+  against the target. The owner is never a target of any ladder gate.
+- **Leaving oneself** stays allowed regardless of the table; the self
+  clause predates the ladder.
+
+### 9.2 Bans
+
+A ban closes the person's seat and marks them: the commit carries a
+`Proposal::Remove` for every device the person holds **and** a `bans`
+entry keyed by their user id. The entry is what makes the ban durable —
+the user id is public (credentials bind `user@identity-domain`, §4.2), so
+without it the hub or any member could re-add the same person from a fresh
+KeyPackage. Consequences:
+
+- **Every device of the person is removed**, not the one that committed
+  the kick.
+- **Re-adds are refused**: any `Proposal::Add` whose credential verifies to
+  a banned user id fails the door, member-side in `Policy::check` and
+  server-side in the hub, until the entry is gone.
+- **A ban never expires.** There is no expiry field on it; it lives until
+  someone with `ManageSpaceSettings` removes the entry, which is itself a
+  policy commit.
+- A ban beats a timeout: the banned seat is gone, so nothing timed out can
+  send anyway.
+
+### 9.3 Timeouts
+
+A timeout is a `timeouts` entry with a unix-seconds expiry, in the clear
+policy. Enforcement splits by what the server can see:
+
+- **Stored records**: the server cannot read content, but it does not need
+  to — the record header names the sender's leaf, and the group context
+  maps leaves to users. `hub.post` refuses a record while `now < expiry`;
+  the hub tells the client the refusal.
+- **Everything else** (reliable messages, and lossy voice, video and typing
+  frames) carries no server-readable sender, so the timed-out member's own
+  client refuses to **send** while timed out, and other members' clients
+  refuse to **apply** a forbidden record or message from them.
+- **Expiry restores** the member: when the clock passes the entry, sending
+  and storing resume; the entry is swept by the next policy change or
+  removed explicitly.
+- A timed-out member can still commit a **removal of themselves** and sign
+  audit actions.
+
+### 9.4 What the owner decided
+
+- **Drops are logged.** A client that drops a reliable message because
+  policy forbids it (a timed-out sender, a role not allowed to post) writes
+  an audit record of the drop; the record names the rule that fired, so a
+  silent disappearance is not an option.
+- **Bans are permanent.** No expiry on a ban, re-adds of the user id are
+  refused for as long as the entry stands, and unban is a policy commit by
+  someone who may change the policy — not a timer, not the banned person.
+- **Open: timeouts on lossy real-time traffic.** Timeouts for voice, video
+  and typing frames are not decided yet. The client-side refuse-to-send is
+  the only enforcement a member can run on that traffic today; nothing
+  server-side is built for it, and whether that is enough is an open item.
+
 ## 10. Third-party apps
 
 - The host holds all MLS state and keys. An app never receives a key, a
