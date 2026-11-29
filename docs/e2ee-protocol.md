@@ -368,23 +368,62 @@ replays records in different processes and compares roots.
 
 Group policy is a second GroupContext extension, `sigil_policy` (type `0xF5A2`):
 
+The buffer is big-endian and length-prefixed (a `str` is a `u32` byte count in
+front of UTF-8 text), and is version-tagged: a version-2 policy starts with a
+tag byte `2`; an older version-1 policy has no tag and its first byte — a `u32`
+role count — is never `2`, so a leading `2` distinguishes the two. The
+version-2 layout, field by field:
+
 ```text
-Policy {
-  roles:    map<user id, Role>                 // owner, admin, member, …
-  may_add:      set<Role>
-  may_remove:   set<Role>
-  may_change_policy: set<Role>
-  services: map<service id, {
-    may_send:         set<Role>
-    // stateful only:
-    history:          Full | None                   // §7.2
-    rotate_every:     duration | none               // key-update commits on a schedule
-    checkpoint_every: records: u32 | none           // §7.3
-    may_checkpoint:   set<Role>
-    trust_checkpoint: { people: u8, or_any_of: set<Role> }   // e.g. 2 people, or 1 admin
-  }>
-}
+v2: 2
+owner:               str            // the group's owner; holds every permission
+                                 //   and is never targeted by the ladder gates
+everyone:            u64            // permission bits every member holds,
+                                 //   whatever their roles say
+roles:               u16 count, then per role:
+  name:              str
+  permissions:       u64            // the bits the role grants
+  position:          u32            // rank on the ladder, biased by 2^31 so it
+                                 //   stays a signed value; a lower position is
+                                 //   more senior, and positions must be distinct
+assigned:            u16 count, then per user:
+  user:              str
+  roles:             u16 count, then role names (str)
+                                 //   a user absent here holds no role, the
+                                 //   bottom of the ladder
+bans:                u16 count, then per user:
+  user:              str
+  reason:            str            // bans key the user id and never expire;
+                                 //   re-adding a banned user is refused until
+                                 //   the entry is removed by a policy commit
+timeouts:            u16 count, then per user:
+  user:              str
+  expiry:            u64            // unix seconds; enforced on stored records
+                                 //   (the hub's `post`) and by a member's own
+                                 //   client — a ban beats a timeout
+may_change_policy:   u16 count, then role names (str)
+                                 //   kept as a fast path for the policy-change
+                                 //   gate; names must exist in `roles`
+services:            u16 count, then per service:
+  service id:        u16
+  history:           u8             // 0 Full | 1 None                      §7.2
+  rotate_every:      u32            // seconds between key-update commits;
+                                 //   0 for no schedule                      §5.3
+  checkpoint_every:  u32            // records between checkpoints; 0 for none §7.3
+  trust_people:      u8             // how many people a trusted checkpoint
+                                 //   needs, the poster included
+  trust_or_any_of:   u16 count, then role names (str)
+                                 //   …or any one holder of one of these roles
+  overwrites:        u16 count, then per role:
+    role:            str
+    allow:           u64            // bits added for that role on this service
+    deny:            u64            // bits removed; effective = (base | allow) & !deny
 ```
+
+`decode` refuses a buffer whose role references (in `assigned`,
+`may_change_policy` or a service's `trust_or_any_of`/`overwrites`) name a role
+the table lacks, whose permission masks carry bits outside the vocabulary, or
+whose positions collide — any of those is malformed, not just ignored.
 
 Policy can ask for more rotations; it can't prevent the one every commit
 brings (§5.3).
