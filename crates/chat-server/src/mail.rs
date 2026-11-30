@@ -141,7 +141,7 @@ fn Letter(
             styled(rules)
         }) {
             view(style = card()) {
-                view(style = row(false)) { Text(content = "Idea Chat".to_string(), size = 14.0, color = ACCENT.to_string()) }
+                view(style = row(false)) { Text(content = "RWND".to_string(), size = 14.0, color = ACCENT.to_string()) }
                 view(style = row(false)) { Heading(content = heading, size = 22.0) }
                 view(style = row(false)) { Text(content = body, size = 15.0) }
                 if let Some(code) = code.clone() {
@@ -161,18 +161,18 @@ fn compose(mail: Mail, from: email::Mailbox) -> email::Email {
     let (to, subject, heading, body, code, action, footer) = match mail {
         Mail::Verify { to, name, code, link } => (
             to,
-            format!("{code} is your Idea Chat code"),
+            format!("{code} is your RWND code"),
             format!("Welcome, {name}"),
-            "Enter this code in Idea Chat to confirm your email address. It works for 15 minutes.".to_string(),
+            "Enter this code in RWND to confirm your email address. It works for 15 minutes.".to_string(),
             Some(code),
             Some(("Confirm my email".to_string(), link)),
-            "You're getting this because someone signed up for Idea Chat with this address. \
+            "You're getting this because someone signed up for RWND with this address. \
              If that wasn't you, ignore it — no account is made without this code."
                 .to_string(),
         ),
         Mail::Reset { to, name, code, link } => (
             to,
-            format!("{code} resets your Idea Chat password"),
+            format!("{code} resets your RWND password"),
             format!("Reset your password, {name}"),
             "Enter this code to choose a new password. It works for 15 minutes, and signs you out everywhere else."
                 .to_string(),
@@ -182,7 +182,7 @@ fn compose(mail: Mail, from: email::Mailbox) -> email::Email {
         ),
         Mail::PasswordChanged { to, name } => (
             to,
-            "Your Idea Chat password was changed".to_string(),
+            "Your RWND password was changed".to_string(),
             format!("Password changed, {name}"),
             "Your password was just changed, and every other session was signed out.".to_string(),
             None,
@@ -245,14 +245,14 @@ mod tests {
             assert!(!html.contains(forbidden), "flex layout leaked into the letter: {forbidden}");
         }
 
-        for part in ["Idea Chat", "Welcome, Sam", "Enter this code", "482190", "Confirm my email"] {
+        for part in ["RWND", "Welcome, Sam", "Enter this code", "482190", "Confirm my email"] {
             assert!(html.contains(part), "missing {part} in: {html}");
         }
 
         // Reading order: label, heading, body, code, button.
         let at = |needle: &str| html.find(needle).unwrap();
         let order = [
-            at("Idea Chat"),
+            at("RWND"),
             at("Welcome, Sam"),
             at("Enter this code"),
             at("482190"),
