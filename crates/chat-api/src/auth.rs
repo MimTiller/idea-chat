@@ -111,7 +111,8 @@ mod body {
 }
 
 /// Make an account and email a code to verify it.
-#[server(tags(limit = "5/min"))]
+// Beta: raised so the robot suite can make accounts per row; tighten before a public launch.
+#[server(tags(limit = "30/min"))]
 pub async fn sign_up(email: String, password: String, handle: String, display_name: String) -> Answer<SignedUp> {
     use chat_db::{CodePurpose, NewAccount};
     use chat_model::text;
@@ -174,7 +175,8 @@ pub async fn resend_code(email: String) -> Answer<()> {
 }
 
 /// Sign in with email and password.
-#[server(tags(limit = "10/min"))]
+// Beta: raised so the robot suite can make accounts per row; tighten before a public launch.
+#[server(tags(limit = "120/min"))]
 pub async fn sign_in(email: String, password: String) -> Answer<Session> {
     use chat_db::CodePurpose;
 
