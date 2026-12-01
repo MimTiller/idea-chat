@@ -9,7 +9,7 @@ claim.
 Each space carries two metadata sets — custom emoji and stickers — that are
 **not** part of the message body: a message that uses one stores only a token
 or an id, and the sets themselves are plain metadata in the clear. The rules
-mirror RWND's product limits: 50 custom emoji per space at 256 KiB per image,
+have these limits: 50 custom emoji per space at 256 KiB per image,
 30 stickers per space at 512 KiB per image, and a sticker description of at
 most 100 characters.
 
