@@ -1,8 +1,7 @@
 # Notification settings
 
 Each person picks a notification level per space and per channel, with an
-optional expiry. The model mirrors RWND's `discord-server/src/notification_settings.rs`;
-the two line up on the names, the storage values, and the millisecond clock.
+optional expiry.
 
 ## The model
 
@@ -16,9 +15,8 @@ person:
 - `muted_until`: `None` (not muted), `MUTED_UNTIL_TURNED_OFF` (-1, a mute with
   no end), or an epoch-ms deadline.
 
-`Level` and `Scope` carry `db_str`/`from_db` with the same values as RWND's
-module (`"all"`, `"mentions"`, `"nothing"`), so the two backends can share a
-row format.
+`Level` and `Scope` carry `db_str`/`from_db` for their stored values
+(`"all"`, `"mentions"`, `"nothing"`; `"space"`, `"channel"`).
 
 ## The rule
 
@@ -86,18 +84,6 @@ space's own and its channels' rows, ordered `scope, target_id`) and
 `set_notification_setting(user, setting)` (insert-or-replace; an empty setting
 deletes).
 
-## Wire changes for RWND's backend
-
-- `Scope::Server` becomes `Scope::Space` (value `"space"`); `db_str` for
-  scopes is `"space"`/`"channel"`.
-- `scope_id` (int64) becomes `target` (UUID `Id`).
-- `NotificationSetting { scope, target, level, muted_until }` — same field
-  names otherwise, same level names, `muted_until` the same epoch-ms integer,
-  `MUTED_UNTIL_TURNED_OFF = -1`.
-- A channel's `parent`/space lookup on the wire is the same shape as
-  `State::channels`; the rule reads a channel's space from the live state.
-- The restatement event is `Event::NotificationSettingsChanged` delivered to
-  `u:<id>`, with settings as a list ordered `scope, target_id`.
 
 ## Tests
 
