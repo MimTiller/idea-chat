@@ -6,6 +6,8 @@ use chat_model::perms::Permission;
 use chat_model::{ChannelKind, Id, Level, MessageKind, NotificationSetting, Presence, Relation, Scope, Status, MUTED_UNTIL_TURNED_OFF};
 use sqlx::Connection;
 
+mod common;
+
 async fn db() -> Option<Db> {
     let Ok(base) = std::env::var("CHAT_TEST_DATABASE_URL") else {
         eprintln!("CHAT_TEST_DATABASE_URL not set; skipping");
@@ -13,6 +15,7 @@ async fn db() -> Option<Db> {
     };
     let name = format!("chat_test_{}", uuid::Uuid::now_v7().simple());
     let mut admin = sqlx::PgConnection::connect(&base).await.expect("connect to the test server");
+    common::drop_stale(&mut admin).await;
     sqlx::query(&format!("CREATE DATABASE {name}")).execute(&mut admin).await.unwrap();
     let url = match base.rsplit_once('/') {
         Some((server, _)) => format!("{server}/{name}"),
