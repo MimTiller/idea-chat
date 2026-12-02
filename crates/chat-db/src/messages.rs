@@ -539,19 +539,21 @@ impl Db {
     }
 
     /// Full-text search over the given channels, newest first.
-    pub async fn search(&self, channels: &[Id], query: &str, author: Option<Id>, limit: u32) -> Result<Vec<SearchHit>> {
+    /// Full-text search over the given channels, newest first, one page from `offset`.
+    pub async fn search(&self, channels: &[Id], query: &str, author: Option<Id>, limit: u32, offset: u32) -> Result<Vec<SearchHit>> {
         if channels.is_empty() || query.trim().is_empty() {
             return Ok(Vec::new());
         }
         let rows: Vec<MessageRow> = sqlx::query_as(&format!(
             "SELECT {MESSAGE_COLS} FROM messages WHERE channel_id = ANY($1) AND kind = 'text' \
              AND search @@ websearch_to_tsquery('simple', $2) AND ($3::uuid IS NULL OR author_id = $3) \
-             ORDER BY id DESC LIMIT $4"
+             ORDER BY id DESC LIMIT $4 OFFSET $5"
         ))
         .bind(channels)
         .bind(query)
         .bind(author)
         .bind(limit.clamp(1, 50) as i64)
+        .bind(offset as i64)
         .fetch_all(&self.pool)
         .await?;
         Ok(self.hydrate(rows).await?.into_iter().map(|message| SearchHit { message }).collect())

@@ -310,9 +310,28 @@ async fn search_finds_words_in_the_given_channels() {
     let general = channels.iter().find(|c| c.kind == ChannelKind::Text).unwrap().id;
     db.post(&text(general, ana, "the quarterly roadmap is ready")).await.unwrap();
     db.post(&text(general, ana, "lunch?")).await.unwrap();
-    let hits = db.search(&[general], "roadmap", None, 10).await.unwrap();
+    let hits = db.search(&[general], "roadmap", None, 10, 0).await.unwrap();
     assert_eq!(hits.len(), 1);
-    assert!(db.search(&[], "roadmap", None, 10).await.unwrap().is_empty());
+    assert!(db.search(&[], "roadmap", None, 10, 0).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn search_pages_with_an_offset() {
+    let Some(db) = db().await else { return };
+    let ana = account(&db, "ana").await;
+    let (_, channels) = db.create_space(&NewSpace { name: "Club".into(), owner: ana }).await.unwrap();
+    let general = channels.iter().find(|c| c.kind == ChannelKind::Text).unwrap().id;
+    for i in 0..30 {
+        db.post(&text(general, ana, &format!("roadmap entry {i}"))).await.unwrap();
+    }
+    let page1 = db.search(&[general], "roadmap", None, 25, 0).await.unwrap();
+    let page2 = db.search(&[general], "roadmap", None, 25, 25).await.unwrap();
+    assert_eq!(page1.len(), 25);
+    assert_eq!(page2.len(), 5);
+    let ids: Vec<Id> = page1.iter().chain(page2.iter()).map(|h| h.message.id).collect();
+    assert_eq!(ids.len(), 30);
+    let unique: std::collections::BTreeSet<Id> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), 30, "no row appears on both pages");
 }
 
 #[tokio::test]

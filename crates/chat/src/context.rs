@@ -357,7 +357,7 @@ fn SearchPanel(#[prop(static)] channel: Id) -> Element {
             return;
         }
         busy.set(true);
-        runtime_core::spawn_then(chat_api::messages::search(scope, q), move |r| {
+        runtime_core::spawn_then(chat_api::messages::search(scope, q, 0), move |r| {
             busy.set(false);
             match r {
                 Ok(found) => results.set(Some(found)),

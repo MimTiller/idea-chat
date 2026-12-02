@@ -40,6 +40,9 @@ pub const REACTION_KINDS: i64 = 20;
 /// The most pins on one channel.
 pub const PINS_MAX: i64 = 50;
 
+/// The furthest search page the verb will answer, like the GIF verb's own cap.
+pub const SEARCH_OFFSET_MAX: u32 = 500;
+
 /// Whether a channel can take one more pin.
 pub fn pin_room(current: i64) -> bool {
     current < PINS_MAX
@@ -403,13 +406,16 @@ pub async fn mark_read(channel: Id, last_read: Id, user: Auth<Principal>) -> Ans
 
 /// Search messages the caller can read, newest first.
 #[server(tags(limit = "30/min"))]
-pub async fn search(scope: Scope, query: String, user: Auth<Principal>) -> Answer<Vec<Message>> {
+pub async fn search(scope: Scope, query: String, offset: u32, user: Auth<Principal>) -> Answer<Vec<Message>> {
     use chat_model::perms::{self, Access};
     use chat_model::{Channel, ChannelKind};
 
     use crate::channels::body::open;
     use crate::srv::{app, db, fail, me};
     use crate::ApiError;
+    if offset > SEARCH_OFFSET_MAX {
+        return Err(fail(ApiError::invalid("offset", "That page is too far along.")));
+    }
     let a = app();
     let channels: Vec<Id> = match scope {
         Scope::Channel { id } => {
@@ -440,5 +446,5 @@ pub async fn search(scope: Scope, query: String, user: Auth<Principal>) -> Answe
             a.db.conversations_of(account.id()).await.map_err(db)?.into_iter().map(|c| c.id).collect()
         }
     };
-    Ok(a.db.search(&channels, &query, None, 25).await.map_err(db)?.into_iter().map(|h| h.message).collect())
+    Ok(a.db.search(&channels, &query, None, 25, offset).await.map_err(db)?.into_iter().map(|h| h.message).collect())
 }
