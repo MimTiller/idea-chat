@@ -330,7 +330,7 @@ async fn main() {
             let sessions = sessions_of(cache::RedisCache::new(client.clone()), &cfg);
             server_kit::install_middleware(sessions.guard::<Principal>());
             server_kit::install_middleware(
-                server_kit::rate_limit().key_by(principal_key).store(server_kit::RedisLimitStore::new(client)),
+                server_kit::rate_limit().key_by(principal_key).default_limit(default_limit()).store(server_kit::RedisLimitStore::new(client)),
             );
             sessions
         }
@@ -339,7 +339,7 @@ async fn main() {
             pubsub::configure(pubsub::MemoryBackend::new());
             let sessions = sessions_of(cache::MemoryCache::new(), &cfg);
             server_kit::install_middleware(sessions.guard::<Principal>());
-            server_kit::install_middleware(server_kit::rate_limit().key_by(principal_key).store(server_kit::MemoryLimitStore::default()));
+            server_kit::install_middleware(server_kit::rate_limit().key_by(principal_key).default_limit(default_limit()).store(server_kit::MemoryLimitStore::default()));
             sessions
         }
     };
@@ -414,6 +414,13 @@ fn principal_key(ctx: &server::Context) -> Option<String> {
     ctx.get::<Principal>().map(|p| format!("user:{}", p.user))
 }
 
+/// The limit for verbs that carry no `limit` tag. Verbs are unlimited
+/// without one, so a public server needs a floor; the spec must match
+/// server-kit's grammar (`<count>/<window>`, window sec|s|min|m|hour|h|day|d).
+fn default_limit() -> &'static str {
+    "120/min"
+}
+
 fn sessions_of(store: impl cache::Cache + 'static, cfg: &Config) -> server_kit::Sessions {
     let secure = cfg.public_url.starts_with("https://");
     server_kit::Sessions::new(store)
@@ -425,7 +432,19 @@ fn sessions_of(store: impl cache::Cache + 'static, cfg: &Config) -> server_kit::
 
 #[cfg(test)]
 mod tests {
-    use super::relay_bind_candidates;
+    use super::{default_limit, relay_bind_candidates};
+
+    #[test]
+    fn the_default_limit_follows_server_kits_grammar() {
+        // server-kit's parse_limit is crate-private, so assert the shape
+        // directly: `<count>/<window>`, count >= 1, window one of its set.
+        let (count, window) = default_limit().split_once('/').unwrap();
+        assert_eq!(count.parse::<u32>().unwrap(), 120);
+        assert_eq!(window, "min");
+        // default_limit() panics on a malformed spec, so this proves the
+        // spec boots rather than fails at request time.
+        server_kit::rate_limit().default_limit(default_limit());
+    }
 
     #[test]
     fn unset_names_dual_stack_first_then_ipv4() {
