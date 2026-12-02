@@ -298,16 +298,21 @@ pub struct Router {
     inner: Mutex<RouterInner>,
 }
 
+/// Each live connection's queue is bounded; a client that cannot keep up is
+/// disconnected and reconnects from a fresh snapshot, rather than the server
+/// growing its memory without limit.
+const QUEUE_CAP: usize = 1024;
+
 #[derive(Default)]
 struct RouterInner {
     by_topic: HashMap<String, HashSet<Id>>,
-    conns: HashMap<Id, (Vec<String>, mpsc::UnboundedSender<Arc<Event>>)>,
+    conns: HashMap<Id, (Vec<String>, mpsc::Sender<Arc<Event>>)>,
 }
 
 impl Router {
     /// Register a connection hearing `topics`; events arrive on the receiver.
-    pub fn register(&self, conn: Id, topics: Vec<String>) -> mpsc::UnboundedReceiver<Arc<Event>> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn register(&self, conn: Id, topics: Vec<String>) -> mpsc::Receiver<Arc<Event>> {
+        let (tx, rx) = mpsc::channel(QUEUE_CAP);
         let mut inner = self.inner.lock().unwrap();
         for t in &topics {
             inner.by_topic.entry(t.clone()).or_default().insert(conn);
@@ -342,16 +347,26 @@ impl Router {
     /// Deliver to every connection hearing any of `topics` — once each,
     /// however many of the topics it hears.
     fn route(&self, topics: &[String], event: Arc<Event>) {
-        let inner = self.inner.lock().unwrap();
-        let mut sent: HashSet<Id> = HashSet::new();
-        for t in topics {
-            for conn in inner.by_topic.get(t).into_iter().flatten() {
-                if sent.insert(*conn) {
-                    if let Some((_, tx)) = inner.conns.get(conn) {
-                        let _ = tx.send(event.clone());
+        let mut full: Vec<Id> = Vec::new();
+        {
+            let inner = self.inner.lock().unwrap();
+            let mut sent: HashSet<Id> = HashSet::new();
+            for t in topics {
+                for conn in inner.by_topic.get(t).into_iter().flatten() {
+                    if sent.insert(*conn) {
+                        if let Some((_, tx)) = inner.conns.get(conn) {
+                            // A client that cannot keep up is disconnected; it
+                            // reconnects from a fresh snapshot.
+                            if tx.try_send(event.clone()).is_err() {
+                                full.push(*conn);
+                            }
+                        }
                     }
                 }
             }
+        }
+        for conn in full {
+            self.unregister(conn);
         }
     }
 
@@ -547,6 +562,31 @@ mod tests {
         let (a, b) = (Id::from_u128(1), Id::from_u128(2));
         assert_ne!(space_topic(a), space_topic(b));
         assert_ne!(space_topic(a), conversation_topic(b));
+    }
+
+    #[test]
+    fn a_client_that_cannot_keep_up_is_dropped_and_its_queue_ends() {
+        let router = Router::default();
+        let stalled = Id::from_u128(1);
+        let mut rx = router.register(stalled, vec!["t".into()]);
+        for _ in 0..1034 {
+            router.route(&["t".into()], Arc::new(Event::Resync));
+        }
+        assert_eq!(router.connections(), 0, "the stalled client was dropped");
+        let mut got = 0;
+        while rx.try_recv().is_ok() {
+            got += 1;
+        }
+        assert_eq!(got, QUEUE_CAP, "the queued events survive the drop");
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)), "the receiver ends after them");
+
+        let draining = Id::from_u128(2);
+        let mut rx = router.register(draining, vec!["t".into()]);
+        for _ in 0..1034 {
+            router.route(&["t".into()], Arc::new(Event::Resync));
+            assert!(rx.try_recv().is_ok());
+        }
+        assert_eq!(router.connections(), 1, "a client being drained is not dropped");
     }
 
     #[test]
