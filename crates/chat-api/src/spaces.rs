@@ -279,6 +279,24 @@ pub async fn create_role(space: Id, name: String, permissions: PermissionSet, co
     Ok(role)
 }
 
+/// Give a role its own section in the member list (`hoist` on) or take it away. Same rights as editing the role.
+#[server]
+pub async fn set_role_hoist(space: Id, role: Id, hoist: bool, user: Auth<Principal>) -> Answer<()> {
+    use chat_model::perms;
+
+    use crate::srv::{app, db, forbidden};
+    let (me, s) = body::member(&user.0, space).await?;
+    if !s.roles.contains_key(&role) {
+        return Err(forbidden("That role doesn't exist."));
+    }
+    if !perms::can_edit_role(&s, me, role) {
+        return Err(forbidden("You can't edit a role above your own."));
+    }
+    app().db.set_role_hoist(space, role, hoist).await.map_err(db)?;
+    body::publish_roles(space).await;
+    Ok(())
+}
+
 /// Rename a role, change what it allows, or restate its display colour
 /// (0xRRGGBB; `None` clears it), in place. The colour is set to exactly what
 /// is sent, like the name.

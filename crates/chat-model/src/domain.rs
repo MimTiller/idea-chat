@@ -102,6 +102,9 @@ pub struct Role {
     /// hence the serde default.
     #[serde(default)]
     pub mentionable: bool,
+    /// Whether its holders get their own section in the member list. Absent from older snapshots, hence the serde default.
+    #[serde(default)]
+    pub hoist: bool,
 }
 
 impl Role {

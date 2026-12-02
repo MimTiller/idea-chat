@@ -138,6 +138,7 @@ async fn a_new_space_seeds_admin_and_moderator_roles_that_nobody_holds() {
     assert_eq!(moderator.colour, Some(0x2ECC71), "the seeded Moderator is green");
     assert!(!admin.mentionable, "the seeded Admin answers no role ping");
     assert!(moderator.mentionable, "the seeded Moderator answers a role ping");
+    assert!(admin.hoist && moderator.hoist, "the seeded Admin and Moderator are listed in their own member-list sections");
     assert_eq!(db.role_ids(space.id, ana).await.unwrap(), Some(Vec::<Id>::new()), "the owner holds neither");
     let role = db.create_role(space.id, "Bot", Permission::AddReaction.bit(), None, false).await.unwrap();
     assert_eq!(role.position, 2, "a hand-made role still lands at the bottom of the seeded ladder");
@@ -196,6 +197,13 @@ async fn roles_are_created_named_and_deleted_with_their_holders() {
     let role = db.create_role(space.id, "Mod", Permission::ManageMembers.bit(), Some(0x3498DB), true).await.unwrap();
     assert_eq!(role.colour, Some(0x3498DB), "the colour the caller sends is the colour stored");
     assert!(role.mentionable, "the mentionable flag the caller sends is stored");
+    assert!(!role.hoist, "a new role is not displayed separately until someone says so");
+    db.set_role_hoist(space.id, role.id, true).await.unwrap();
+    assert!(db.space(space.id).await.unwrap().roles.get(&role.id).unwrap().hoist, "set_role_hoist turns the section on");
+    db.update_role(space.id, role.id, "Mod", Permission::ManageMembers.bit(), Some(0x3498DB), true).await.unwrap();
+    assert!(db.space(space.id).await.unwrap().roles.get(&role.id).unwrap().hoist, "editing the role leaves the section as it was");
+    db.set_role_hoist(space.id, role.id, false).await.unwrap();
+    assert!(!db.space(space.id).await.unwrap().roles.get(&role.id).unwrap().hoist, "and it turns off again");
     db.set_role_ids(space.id, bob, &[role.id]).await.unwrap();
     assert_eq!(db.role_ids(space.id, bob).await.unwrap(), Some(vec![role.id]));
 

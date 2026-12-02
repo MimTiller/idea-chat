@@ -1200,7 +1200,7 @@ mod tests {
             permissions: Permission::ViewChannel.bit() | Permission::SendMessage.bit(),
             position: 0,
             colour: Some(0xE74C3C),
-            mentionable: false,
+            mentionable: false, hoist: false,
         }];
         s.apply(&Event::RolesChanged { space: id(100), roles: coloured.clone() });
         assert_eq!(
@@ -1211,7 +1211,7 @@ mod tests {
         s.apply(&Event::RolesChanged { space: id(100), roles: coloured.clone() });
         assert_eq!(s.spaces.get(&id(100)).and_then(|sp| sp.roles.get(&id(8)).map(|r| r.colour)), Some(Some(0xE74C3C)), "a double apply keeps one role");
         s.apply(&Event::RolesChanged { space: id(100), roles: vec![Role { id: id(8), name: "r".into(), permissions: Permission::ViewChannel.bit() | Permission::SendMessage.bit(), position: 0, colour: None,
-                mentionable: false}] });
+                mentionable: false, hoist: false}] });
         assert_eq!(s.spaces.get(&id(100)).and_then(|sp| sp.roles.get(&id(8)).map(|r| r.colour)), Some(None), "a colour change to None clears it on the wire too");
     }
 
@@ -1230,7 +1230,7 @@ mod tests {
                     permissions: Permission::ViewChannel.bit() | Permission::SendMessage.bit(),
                     position: 0,
                     colour: None,
-                    mentionable: false,
+                    mentionable: false, hoist: false,
                 }],
             },
         );

@@ -563,7 +563,7 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             roles: roles
                 .iter()
-                .map(|&(r, p)| (id(r), Role { id: id(r), name: "r".into(), permissions: p, position: r as i32, colour: None, mentionable: false }))
+                .map(|&(r, p)| (id(r), Role { id: id(r), name: "r".into(), permissions: p, position: r as i32, colour: None, mentionable: false, hoist: false }))
                 .collect::<BTreeMap<_, _>>(),
             categories: vec![],
             created_at: 0,

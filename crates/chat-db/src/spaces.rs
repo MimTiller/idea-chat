@@ -103,7 +103,7 @@ impl Db {
             ("Moderator", chat_model::perms::DEFAULT_MODERATOR, 1, Some(0x2ECC71u32), true),
         ] {
             sqlx::query(
-                "INSERT INTO space_roles (space_id, role_id, name, permissions, position, colour, mentionable) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                "INSERT INTO space_roles (space_id, role_id, name, permissions, position, colour, mentionable, hoist) VALUES ($1, $2, $3, $4, $5, $6, $7, true)",
             )
                 .bind(id)
                 .bind(new_id())
@@ -166,8 +166,8 @@ impl Db {
                 .bind(id)
                 .fetch_all(&self.pool)
                 .await?;
-        let roles: Vec<(Id, String, i64, i32, Option<i64>, bool)> =
-            sqlx::query_as("SELECT role_id, name, permissions, position, colour, mentionable FROM space_roles WHERE space_id = $1")
+        let roles: Vec<(Id, String, i64, i32, Option<i64>, bool, bool)> =
+            sqlx::query_as("SELECT role_id, name, permissions, position, colour, mentionable, hoist FROM space_roles WHERE space_id = $1")
                 .bind(id)
                 .fetch_all(&self.pool)
                 .await?;
@@ -191,8 +191,8 @@ impl Db {
                 .into_iter()
                 .map(|(u, rs, at)| (u, Member { roles: rs, joined_at: millis(at) }))
                 .collect::<BTreeMap<_, _>>(),
-            roles: roles.into_iter().map(|(role_id, name, permissions, position, colour, mentionable)|
-                    (role_id, Role { id: role_id, name, permissions: permissions as u64, position, colour: colour.map(|c| c as u32), mentionable })).collect::<BTreeMap<_, _>>(),
+            roles: roles.into_iter().map(|(role_id, name, permissions, position, colour, mentionable, hoist)|
+                    (role_id, Role { id: role_id, name, permissions: permissions as u64, position, colour: colour.map(|c| c as u32), mentionable, hoist })).collect::<BTreeMap<_, _>>(),
             categories: categories.into_iter().map(|(id, name, position)| Category { id, name, position }).collect(),
             created_at: millis(row.created_at),
             emoji: emoji.into_iter().map(|(id, name, upload, created_by, at)|
@@ -310,10 +310,21 @@ impl Db {
             .bind(mentionable)
             .execute(&self.pool)
             .await?;
-        Ok(Role { id, name: name.to_string(), permissions, position, colour, mentionable })
+        Ok(Role { id, name: name.to_string(), permissions, position, colour, mentionable, hoist: false })
     }
 
     /// Rename a role and restate its permissions, in place.
+    /// Turn a role's own section in the member list on or off.
+    pub async fn set_role_hoist(&self, space: Id, role: Id, hoist: bool) -> Result<()> {
+        sqlx::query("UPDATE space_roles SET hoist = $3 WHERE space_id = $1 AND role_id = $2")
+            .bind(space)
+            .bind(role)
+            .bind(hoist)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn update_role(&self, space: Id, role: Id, name: &str, permissions: u64, colour: Option<u32>, mentionable: bool) -> Result<()> {
         sqlx::query(
             "UPDATE space_roles SET name = $3, permissions = $4, colour = $5, mentionable = $6 WHERE space_id = $1 AND role_id = $2",
