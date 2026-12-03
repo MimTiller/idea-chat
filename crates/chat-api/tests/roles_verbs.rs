@@ -302,6 +302,32 @@ fn grant_refuses_roles_carrying_unheld_power() {
     );
 }
 
+// ------------------------------------------------------- the owner's own roles
+
+#[test]
+fn the_owner_may_give_themselves_roles_and_nobody_else_may_touch_the_owners_roles() {
+    const MANAGE: u64 = Permission::ManageRoles.bit() | Permission::ManageMembers.bit();
+    // 7 is a role with the manage bits (position 0, the top of the ladder), 8 a plain decoration role.
+    let s = space(
+        &[(7u128, MANAGE, 0i32), (8u128, Permission::ManagePins.bit(), 1i32)],
+        &[(2u128, vec![7u128]), (4u128, vec![])],
+        EVERYONE,
+    );
+    // The owner (id 1) can give themselves a role, and set the set back to nothing.
+    assert!(can_set_roles(&s, id(1), id(1), &[id(8)]), "the owner may give themselves a role");
+    assert!(can_set_roles(&s, id(1), id(1), &[id(7), id(8)]), "or several");
+    assert!(can_set_roles(&s, id(1), id(1), &[]), "or take them all off");
+    assert!(can_grant(&s, id(1), id(1), id(8)), "grant, for a single role, agrees");
+    // Nobody else may touch the owner's roles, however high they are: no role can demote the owner.
+    assert!(!can_set_roles(&s, id(2), id(1), &[id(8)]), "a role holder with the manage bits cannot set the owner's roles");
+    assert!(!can_set_roles(&s, id(2), id(1), &[]), "nor clear them");
+    assert!(!can_grant(&s, id(2), id(1), id(8)), "nor grant one");
+    // The rest of the rules are as before: a plain member cannot give themselves a role, and the owner is still never a moderation target.
+    assert!(!can_set_roles(&s, id(4), id(4), &[id(8)]), "a plain member cannot give themselves a role");
+    assert!(!can_moderate(&s, id(2), id(1)), "the owner is still never a moderation target");
+    assert!(!can_moderate(&s, id(1), id(1)), "and not their own either: that is moderation, not role setting");
+}
+
 // -------------------------------------------------------------- remove_member / escalate
 
 #[test]

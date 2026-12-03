@@ -328,12 +328,21 @@ pub fn reaches(space: &Space, actor: Id, target: Id) -> bool {
         }
 }
 
+/// Whose roles `actor` may set. Anyone [`can_moderate`] may touch; the owner is never a moderation target, since no
+/// role can demote them, so nobody else may touch the owner's roles. But the owner may give THEMSELVES roles: the
+/// owner already holds every power, so a role changes nothing about what they may do and only decorates them (its
+/// colour, its name, its section in the member list), and it cannot demote them.
+pub fn can_assign_roles_to(space: &Space, actor: Id, target: Id) -> bool {
+    can_moderate(space, actor, target) || (actor == space.owner && target == actor && space.members.contains_key(&target))
+}
+
 /// Giving someone a role: [`Permission::ManageRoles`] buys it (the owner
 /// always may), and only up to what the actor can already do — an actor
 /// cannot hand out power they do not have. The target is the same one a
-/// moderation act may touch: never the owner.
+/// moderation act may touch: never the owner, except the owner themselves
+/// (see [`can_assign_roles_to`]).
 pub fn can_grant(space: &Space, actor: Id, target: Id, to: Id) -> bool {
-    can_moderate(space, actor, target)
+    can_assign_roles_to(space, actor, target)
         && can(space, actor, Permission::ManageRoles)
         && covers(effective(space, actor).unwrap_or(0), role_permissions(space, to))
         && space.roles.get(&to).is_some_and(|role| reaches_role(space, actor, role.position))
@@ -344,7 +353,7 @@ pub fn can_grant(space: &Space, actor: Id, target: Id, to: Id) -> bool {
 /// handed out passes [`can_grant`], so a batch cannot smuggle in power the
 /// actor does not have.
 pub fn can_set_roles(space: &Space, actor: Id, target: Id, roles: &[Id]) -> bool {
-    can_moderate(space, actor, target)
+    can_assign_roles_to(space, actor, target)
         && can(space, actor, Permission::ManageRoles)
         && roles.iter().all(|to| can_grant(space, actor, target, *to))
 }
@@ -839,7 +848,9 @@ mod tests {
         assert!(can_set_roles(&s, id(2), id(4), &vec![id(8)]), "and hands out a role junior to their own");
         assert!(!can_set_roles(&s, id(2), id(4), &vec![id(7)]), "but not a role at their own rank");
         assert!(!can_set_roles(&s, id(3), id(2), &vec![]), "a poster strips nothing");
-        assert!(!can_set_roles(&s, id(1), id(1), &vec![id(7)]), "not even the owner strips their own");
+        // The owner may set their own roles (they hold every power already, so a role only decorates them); nobody else may touch the owner's.
+        assert!(can_set_roles(&s, id(1), id(1), &vec![id(7)]), "the owner may give themselves a role");
+        assert!(!can_set_roles(&s, id(2), id(1), &vec![id(7)]), "but an admin may not touch the owner's roles");
     }
 
     #[test]
