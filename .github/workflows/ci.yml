@@ -38,7 +38,10 @@ jobs:
           path: idealyst-native
       - name: System packages
         run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to the compiler the server is built and deployed with, so a new Rust release cannot break CI on its own.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: idea-chat
