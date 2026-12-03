@@ -8,3 +8,4 @@ dist/
 # would put the same bytes in the repo for no gain.
 crates/hearth/assets/
 crates/quic-call/assets/
+/target
