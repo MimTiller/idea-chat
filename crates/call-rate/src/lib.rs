@@ -404,12 +404,14 @@ impl LossMeter {
 /// | 1 | video layers 0–1: half the frame rate |
 /// | 2 | video layer 0: a quarter |
 /// | 3 | screen shares at a quarter; no cameras |
-/// | 4 | no video — voice alone |
+/// | 4 | no video — voice alone (never reached: see [`THROTTLE_MAX`]) |
 ///
-/// Voice is never held back: it is small, and it is the call.
-pub const THROTTLE_MAX: u8 = 4;
-/// Download loss over this steps a level down.
-const THROTTLE_LOSS: f64 = 0.08;
+/// Voice is never held back: it is small, and it is the call. The ladder stops at level 3 so a screen share, once started,
+/// always arrives (at a quarter of its rate at worst).
+pub const THROTTLE_MAX: u8 = 3;
+/// Download loss over this steps a level down. A share's opening burst of keyframe packets and a receiver's loss
+/// estimate both spike briefly, and at 8% they stepped real viewers down to nothing; 15% is a link that is really failing.
+const THROTTLE_LOSS: f64 = 0.15;
 /// Under this for [`THROTTLE_CLEAR_MS`] steps a level back up.
 const THROTTLE_CLEAR: f64 = 0.02;
 /// Between steps down: long enough for the last one to show in the loss.
@@ -752,12 +754,13 @@ mod tests {
     }
 
     #[test]
-    fn a_throttle_bottoms_out_at_voice_alone() {
+    fn a_throttle_bottoms_out_with_a_screen_share_still_arriving() {
         let mut t = Throttle::default();
         for k in 0..20 {
             t.observe(0.5, k as f64 * 2_000.0 + 2_000.0);
         }
         assert_eq!(t.level(), THROTTLE_MAX);
+        assert!(Throttle::forwards(THROTTLE_MAX, Some((1, 0))), "a share is never cut off entirely, however bad the link");
     }
 
     #[test]
