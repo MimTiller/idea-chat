@@ -19,7 +19,7 @@ use std::rc::{Rc, Weak};
 
 use call_proto::{audio, TRACK_MAIN, TRACK_SCREEN};
 use futures::channel::mpsc;
-use media_stream::{AudioFrame, AudioStream, AudioSubscription, AudioWriter};
+use media_stream::{AudioFrame, AudioStream, AudioWriter};
 
 use crate::{log, now_ms, ModelSettings, Processing, Stats, Suppression, VoiceStages};
 
@@ -271,12 +271,12 @@ impl Conditioner {
 /// Field order in `Neural` is teardown order: the subscription that feeds the
 /// packer stops before the model's stream goes away.
 enum Stage {
-    Direct { _feed: AudioSubscription },
+    Direct { _feed: crate::local::LocalSubscription },
     /// DeepFilterNet, in the page.
     Neural {
-        _feed: AudioSubscription,
+        _feed: crate::local::LocalSubscription,
         /// Measures what goes INTO the model, for the expander's verdict.
-        _meter: AudioSubscription,
+        _meter: crate::local::LocalSubscription,
         _clean: AudioStream,
     },
 }
@@ -492,6 +492,8 @@ impl Sender {
         !s.screen_audio_opening && share_audio != s.screen_audio.is_some()
     }
 
+    // A screen share's sound is a browser MediaStream: web only.
+    #[cfg(target_arch = "wasm32")]
     /// Start or stop sending a screen share's audio, as audio track
     /// [`TRACK_SCREEN`], to match `stream` — the share's own stream when it
     /// has audio, `None` when it has none or has ended. `still_wanted` is
@@ -601,7 +603,7 @@ async fn build_stage(
         let mut emitted: i64 = 0;
         let mut conditioner: Option<Conditioner> = None;
         let mut activity = Activity::new(input, hops);
-        stream.subscribe(move |f: &AudioFrame| {
+        crate::local::subscribe(stream, move |f: &AudioFrame| {
             let stages = voice.get();
             let samples = f.samples;
             let (speaking, verdict) = activity.observe(samples, f.sample_rate, f.channels);
@@ -651,7 +653,7 @@ async fn build_stage(
     let meter = {
         let input = input.clone();
         let mut meter = voice_dsp::Meter::new(METER_MS);
-        mic.subscribe(move |f: &AudioFrame| {
+        crate::local::subscribe(mic, move |f: &AudioFrame| {
             let dt = (f.samples.len() / f.channels.max(1) as usize) as f32 / f.sample_rate.max(1) as f32;
             input.set(meter.observe(voice_dsp::rms(f.samples), dt));
         })

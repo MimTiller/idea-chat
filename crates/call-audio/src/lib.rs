@@ -21,37 +21,28 @@
 //! Audio track `TRACK_MAIN` is the microphone; `TRACK_SCREEN` is a screen
 //! share's own audio, sent as it is.
 //!
-//! The pipeline is web-only for now (native has no audio output yet; see
-//! `audio-io`); the settings build everywhere.
+//! The pipeline builds for the web and for native targets (Android, desktop): `audio-io` captures and plays on each. Only a screen
+//! share's own audio is web-only (a browser `MediaStream`).
 
 mod settings;
 pub use settings::*;
 
-#[cfg(target_arch = "wasm32")]
+mod local;
 mod neural;
-#[cfg(target_arch = "wasm32")]
 mod receive;
-#[cfg(target_arch = "wasm32")]
 mod send;
-#[cfg(target_arch = "wasm32")]
 pub use receive::{Levels, Receiver, Volumes, PEAK_WINDOW_MS};
-#[cfg(target_arch = "wasm32")]
 pub use neural::{install_neural, neural_available, prepare_neural, BuildNeural, NeuralStage, PrepareNeural};
-#[cfg(target_arch = "wasm32")]
 pub use send::{Rate, SendSettings, Sender, VOICE_RATE};
 /// For an app building its own neural stage: the stream type it reads and
 /// writes.
-#[cfg(target_arch = "wasm32")]
 pub use media_stream::AudioStream;
 /// Choosing the microphone and speaker (a device id; "" or `None` is the default) and listing what exists.
-#[cfg(target_arch = "wasm32")]
 pub use audio_io::{list_devices, set_preferred_input, set_preferred_output, Device as AudioDevice};
 /// A volume slider's position (1.0 = as sent) to the gain [`Volumes::set`]
 /// takes — the curve Hearth's sliders use too.
-#[cfg(target_arch = "wasm32")]
 pub use voice_dsp::taper;
 
-#[cfg(target_arch = "wasm32")]
 const FRAME: audio_codec::FrameMs = audio_codec::FrameMs::Twenty;
 
 /// The page's `performance.now()`, in ms — the clock every capture time is on.
@@ -63,7 +54,19 @@ pub fn now_ms() -> f64 {
     CLOCK.with(|c| c.as_ref().map(|p| p.now()).unwrap_or(0.0))
 }
 
+/// Native: ms since the first call (a monotonic clock, like the page's `performance.now()`). Every capture time is on it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now_ms() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
 #[cfg(target_arch = "wasm32")]
 fn log(message: &str) {
     web_sys::console::log_1(&message.into());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn log(message: &str) {
+    eprintln!("{message}");
 }

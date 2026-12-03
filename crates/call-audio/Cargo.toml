@@ -15,9 +15,7 @@ neural = ["dep:denoise", "dep:net"]
 call-proto = { workspace = true }
 av-sync = { workspace = true }
 
-# The pipeline itself is web-only for now: native has no audio output yet
-# (see `audio-io`). The settings types build everywhere.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The pipeline builds everywhere: audio-io captures and plays on the web and natively.
 audio-io = { workspace = true }
 audio-codec = { workspace = true }
 jitter = { workspace = true }
@@ -26,7 +24,13 @@ voice-dsp = { workspace = true }
 # and output type, so the stage speaks it too.
 denoise = { workspace = true, optional = true }
 media-stream = { workspace = true }
-# For fetching the model, which is not compiled into the wasm.
+# For fetching the model, which is not compiled into the binary.
 net = { workspace = true, optional = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+
+# Native: the executor that runs stream callbacks on the app's thread (see local.rs).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+runtime-core = { workspace = true, features = ["async-driver"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Window", "Performance", "console", "MediaStream"] }
