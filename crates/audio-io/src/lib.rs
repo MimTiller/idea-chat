@@ -39,6 +39,15 @@ pub mod pipeline;
 pub mod resample;
 
 pub use latency::{Latency, Limits};
+
+/// An audio device the platform reports. `label` is empty on the web until the page has been given microphone permission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub label: String,
+    /// A microphone (true) or a speaker (false).
+    pub input: bool,
+}
 pub use pipeline::{Block, Pipeline, Stage};
 
 /// What went wrong opening a device.
@@ -169,12 +178,12 @@ pub const PREFERRED_RATE: u32 = 48_000;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{Capture, Output};
+pub use web::{list_devices, set_preferred_input, set_preferred_output, Capture, Output};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod unsupported;
 #[cfg(not(target_arch = "wasm32"))]
-pub use unsupported::{Capture, Output};
+pub use unsupported::{list_devices, set_preferred_input, set_preferred_output, Capture, Output};
 
 #[cfg(test)]
 mod tests {

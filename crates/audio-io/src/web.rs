@@ -75,6 +75,54 @@ thread_local! {
     static SHARED: RefCell<Option<AudioContext>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// The microphone and speaker the person chose (a device id; `None` is the browser's default). The microphone is read at each
+    /// `getUserMedia`, so a change applies from the next capture; the speaker is applied to the shared context as soon as it exists
+    /// and the moment it changes (`AudioContext.setSinkId`, Chrome and Edge; elsewhere the default stays).
+    static PREFERRED_INPUT: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PREFERRED_OUTPUT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub fn set_preferred_input(id: Option<String>) {
+    PREFERRED_INPUT.with(|p| *p.borrow_mut() = id.filter(|s| !s.is_empty()));
+}
+
+pub fn set_preferred_output(id: Option<String>) {
+    let id = id.filter(|s| !s.is_empty());
+    PREFERRED_OUTPUT.with(|p| *p.borrow_mut() = id.clone());
+    if let Some(ctx) = SHARED.with(|c| c.borrow().clone()) {
+        apply_sink(&ctx, id.as_deref().unwrap_or(""));
+    }
+}
+
+/// `ctx.setSinkId(id)` where the browser has it ("" is the default device). Built by hand: web-sys gates it behind an unstable flag.
+fn apply_sink(ctx: &AudioContext, id: &str) {
+    let target: &JsValue = ctx.as_ref();
+    if let Ok(f) = Reflect::get(target, &"setSinkId".into()) {
+        if let Ok(f) = f.dyn_into::<js_sys::Function>() {
+            let _ = f.call1(target, &JsValue::from_str(id));
+        }
+    }
+}
+
+/// The microphones and speakers the browser lists. Labels are blank until the page has microphone permission.
+pub async fn list_devices() -> Vec<crate::Device> {
+    let Some(window) = web_sys::window() else { return Vec::new() };
+    let Ok(devices) = window.navigator().media_devices() else { return Vec::new() };
+    let Ok(promise) = devices.enumerate_devices() else { return Vec::new() };
+    let Ok(list) = JsFuture::from(promise).await else { return Vec::new() };
+    let mut out = Vec::new();
+    for item in Array::from(&list).iter() {
+        let get = |k: &str| Reflect::get(&item, &k.into()).ok().and_then(|v| v.as_string()).unwrap_or_default();
+        let kind = get("kind");
+        if kind != "audioinput" && kind != "audiooutput" {
+            continue;
+        }
+        out.push(crate::Device { id: get("deviceId"), label: get("label"), input: kind == "audioinput" });
+    }
+    out
+}
+
 /// The shared context, building it and loading the worklet module once.
 async fn context(rate: u32) -> Result<AudioContext, Error> {
     if let Some(ctx) = SHARED.with(|c| c.borrow().clone()) {
@@ -112,6 +160,9 @@ async fn context(rate: u32) -> Result<AudioContext, Error> {
     let _ = web_sys::Url::revoke_object_url(&url);
     result.map_err(|e| js_error("addModule", e))?;
 
+    if let Some(id) = PREFERRED_OUTPUT.with(|p| p.borrow().clone()) {
+        apply_sink(&ctx, &id);
+    }
     SHARED.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     Ok(ctx)
 }
@@ -362,6 +413,12 @@ async fn get_user_media(config: &CaptureConfig, rate: u32) -> Result<MediaStream
     set("echoCancellation", JsValue::from_bool(config.echo_cancellation));
     set("noiseSuppression", JsValue::from_bool(config.noise_suppression));
     set("autoGainControl", JsValue::from_bool(config.auto_gain_control));
+    // The chosen microphone, as `ideal`: if it was unplugged the browser falls back to its default instead of failing the call.
+    if let Some(id) = PREFERRED_INPUT.with(|p| p.borrow().clone()) {
+        let wanted = Object::new();
+        let _ = Reflect::set(&wanted, &"ideal".into(), &JsValue::from_str(&id));
+        set("deviceId", wanted.into());
+    }
 
     let constraints = MediaStreamConstraints::new();
     constraints.set_audio(&audio);

@@ -94,3 +94,10 @@ mod tests {
         }
     }
 }
+
+/// Device choice is not wired on this platform yet (a native build would list cpal's devices here).
+pub fn set_preferred_input(_id: Option<String>) {}
+pub fn set_preferred_output(_id: Option<String>) {}
+pub async fn list_devices() -> Vec<crate::Device> {
+    Vec::new()
+}
