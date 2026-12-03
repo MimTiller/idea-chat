@@ -55,9 +55,30 @@ const BITRATE_MIN: u32 = 100_000;
 /// frames at a higher rate, capped at 1080p (the browser is asked for no
 /// more, and the encoder follows what arrives). Its floor is higher than the
 /// camera's: below it, text smears.
-const SCREEN_FPS: u32 = 15;
-const SCREEN_BITRATE: u32 = 1_500_000;
 const SCREEN_BITRATE_MIN: u32 = 250_000;
+/// A full frame is the expensive packet (6-10x a delta); a share that is mostly still sends one this often, and a late
+/// joiner asks for one on demand.
+const SCREEN_KEY_MS: u32 = 20_000;
+
+/// What a screen share is sent at: the size the browser is asked for, the frame rate and the bitrate ceiling. Discord's
+/// own presets are 720p / 1080p at 30 fps; the relay's temporal layers still halve and quarter the rate for a viewer
+/// whose link cannot carry it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenQuality {
+    /// 1280x720, 30 fps, up to 1.8 Mb/s.
+    P720,
+    /// 1920x1080, 30 fps, up to 3 Mb/s.
+    P1080,
+}
+
+impl ScreenQuality {
+    pub fn width(self) -> u32 { match self { ScreenQuality::P720 => 1280, ScreenQuality::P1080 => 1920 } }
+    pub fn height(self) -> u32 { match self { ScreenQuality::P720 => 720, ScreenQuality::P1080 => 1080 } }
+    pub fn fps(self) -> u32 { 30 }
+    pub fn bitrate(self) -> u32 { match self { ScreenQuality::P720 => 1_800_000, ScreenQuality::P1080 => 3_000_000 } }
+    /// "720p · 30 fps", for the picker.
+    pub fn label(self) -> String { format!("{}p · {} fps", self.height(), self.fps()) }
+}
 /// The least time between bitrate changes on one track. A change reconfigures
 /// the encoder, which costs a keyframe.
 const RATE_GAP_MS: f64 = 2_000.0;
@@ -89,8 +110,8 @@ web_glue::import! {
     // without, and is reconfigured with them once `isConfigSupported` says
     // yes. Each chunk's layer comes from its metadata.
     #[catch]
-    fn js_enc_open(s: u32, wake: u32, bitrate: u32, fps: u32) -> u32 =
-        "(s, w, bitrate, fps) => { \
+    fn js_enc_open(s: u32, wake: u32, bitrate: u32, fps: u32, keyms: u32) -> u32 =
+        "(s, w, bitrate, fps, keyms) => { \
            if (typeof VideoEncoder === 'undefined') throw new Error('this browser has no WebCodecs VideoEncoder'); \
            const track = G.get(s).getVideoTracks()[0]; \
            if (!track) throw new Error('the camera stream has no video track'); \
@@ -122,7 +143,7 @@ web_glue::import! {
                st.w = vw; st.h = vh; st.key = true; } \
              if (st.enc.encodeQueueSize > 2) return; \
              const now = performance.now(); \
-             if (now - st.lastKey > 10000) st.key = true; \
+             if (now - st.lastKey > keyms) st.key = true; \
              if (st.key) st.lastKey = now; \
              const f = new VideoFrame(v, { timestamp: Math.round((st.cap !== null ? st.cap : now) * 1000) }); \
              st.enc.encode(f, { keyFrame: st.key }); st.key = false; f.close(); \
@@ -153,12 +174,12 @@ web_glue::import! {
     // A screen share: getDisplayMedia, asking for the screen's (or tab's)
     // audio too, which the browser may or may not give. `done` is called once,
     // with the stream or with null (refused, or no browser support).
-    fn js_screen_open(done: u32, fps: u32) =
-        "(d, fps) => { const done = G.get(d); \
+    fn js_screen_open(done: u32, fps: u32, w: u32, h: u32) =
+        "(d, fps, w, h) => { const done = G.get(d); \
            if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { done(null); return; } \
            navigator.mediaDevices.getDisplayMedia({ \
-               video: { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: fps } }, audio: true }) \
-             .then((s) => done(s), (e) => { console.warn('[call-video] screen share', e); done(null); }); }";
+               video: { width: { max: w }, height: { max: h }, frameRate: { ideal: fps, max: fps } }, audio: true }) \
+             .then((s) => { s.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; }); done(s); }, (e) => { console.warn('[call-video] screen share', e); done(null); }); }";
     fn js_stream_has_audio(s: u32) -> u32 = "(s) => G.get(s).getAudioTracks().length ? 1 : 0";
     fn js_stream_stop(s: u32) = "(s) => G.get(s).getTracks().forEach((t) => t.stop())";
     // What is being encoded, as width << 16 | height.
@@ -382,6 +403,8 @@ struct Shared {
     me: Cell<u32>,
     /// Ours, by track.
     senders: RefCell<HashMap<u8, Sender>>,
+    /// What the next screen share is sent at.
+    screen_quality: Cell<ScreenQuality>,
     /// Everyone else's, by (sender, track).
     remotes: RefCell<HashMap<(u32, u8), Remote>>,
     /// The audio clocks reported for each (sender, audio track).
@@ -408,6 +431,7 @@ impl Video {
             control,
             me: Cell::new(0),
             senders: RefCell::new(HashMap::new()),
+            screen_quality: Cell::new(ScreenQuality::P720),
             remotes: RefCell::new(HashMap::new()),
             clocks: RefCell::new(av_sync::Clocks::default()),
             frames: RefCell::new(None),
@@ -438,6 +462,15 @@ impl Video {
         self.0.senders.borrow().contains_key(&TRACK_SCREEN)
     }
 
+    /// What the next screen share is sent at (a share already running keeps what it started with).
+    pub fn set_screen_quality(&self, quality: ScreenQuality) {
+        self.0.screen_quality.set(quality);
+    }
+
+    pub fn screen_quality(&self) -> ScreenQuality {
+        self.0.screen_quality.get()
+    }
+
     /// Turn the camera on or off.
     pub async fn set_camera(&self, on: bool) -> Result<(), String> {
         if !on {
@@ -459,7 +492,7 @@ impl Video {
             .native_source()
             .and_then(|n| n.downcast_ref::<web_glue::dom::MediaStream>().map(|s| s.as_js().raw()))
             .ok_or_else(|| "the camera did not give a browser stream".to_string())?;
-        self.start(TRACK_MAIN, native, camera, None, (BITRATE_MIN, BITRATE), FPS)?;
+        self.start(TRACK_MAIN, native, camera, None, (BITRATE_MIN, BITRATE), FPS, 10_000)?;
         log("[call-video] camera on");
         Ok(())
     }
@@ -484,7 +517,8 @@ impl Video {
             }
         });
         // SAFETY: a live closure handle, kept alive across the await below.
-        unsafe { js_screen_open(done.as_js().raw(), SCREEN_FPS) };
+        let q = self.0.screen_quality.get();
+        unsafe { js_screen_open(done.as_js().raw(), q.fps(), q.width(), q.height()) };
         let stream = rx.await.map_err(|_| "screen share: the browser never answered".to_string())?;
         drop(done);
         if stream.is_null() || stream.is_undefined() {
@@ -499,7 +533,8 @@ impl Video {
         let (preview, writer) = MediaStream::new();
         preview.set_native_source(Rc::new(native));
         drop(writer);
-        self.start(TRACK_SCREEN, stream.raw(), preview, Some(stream), (SCREEN_BITRATE_MIN, SCREEN_BITRATE), SCREEN_FPS)?;
+        let q = self.0.screen_quality.get();
+        self.start(TRACK_SCREEN, stream.raw(), preview, Some(stream), (SCREEN_BITRATE_MIN, q.bitrate()), q.fps(), SCREEN_KEY_MS)?;
         log("[call-video] screen share on");
         Ok(())
     }
@@ -532,6 +567,7 @@ impl Video {
         screen: Option<JsValue>,
         (min, max): (u32, u32),
         fps: u32,
+        key_ms: u32,
     ) -> Result<(), String> {
         // A new track starts at its ceiling; bitrate control brings it down
         // if the link says so.
@@ -542,7 +578,7 @@ impl Video {
             Closure::new(move |_: JsValue| drain(&shared, handle.get(), track))
         };
         // SAFETY: live handles; the result is a fresh one, owned below.
-        let enc = unsafe { js_enc_open(native, wake.as_js().raw(), bitrate, fps) }
+        let enc = unsafe { js_enc_open(native, wake.as_js().raw(), bitrate, fps, key_ms) }
             .map(|h| unsafe { JsValue::from_raw(h) })
             .map_err(|e| format!("video encoder: {e}"))?;
         handle.set(enc.raw());

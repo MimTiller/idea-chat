@@ -16,7 +16,7 @@
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{player, summary, Video, VideoStats, MAX_HOLD_MS, SEND_QUEUE};
+pub use web::{player, summary, ScreenQuality, Video, VideoStats, MAX_HOLD_MS, SEND_QUEUE};
 
 /// Registers the SDK's `Video`, which [`player`] builds on. Call from the
 /// app's `register_scene_extensions`. A no-op off the web.
