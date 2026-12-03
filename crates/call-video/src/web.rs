@@ -471,6 +471,11 @@ impl Video {
         self.0.screen_quality.get()
     }
 
+    /// The same by picture height, for callers that do not name the type: 1080 for 1080p, anything else 720p.
+    pub fn set_screen_height(&self, height: u32) {
+        self.set_screen_quality(if height >= 1080 { ScreenQuality::P1080 } else { ScreenQuality::P720 });
+    }
+
     /// Turn the camera on or off.
     pub async fn set_camera(&self, on: bool) -> Result<(), String> {
         if !on {
