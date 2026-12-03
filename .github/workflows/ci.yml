@@ -1,0 +1,45 @@
+# Checks on every push to unified and every pull request: the chat model, API and relay-rate tests, with a real Postgres.
+# The workspace expects idealyst-native checked out beside it (path dependencies), at the revision the server is built against.
+name: CI
+
+on:
+  push:
+    branches: [unified]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CHAT_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: idea-chat
+      - uses: actions/checkout@v4
+        with:
+          repository: IdealystIO/idealyst-native
+          ref: 26a4aff7434b1c6169bbad6131ba4bedeff7f8c2
+          path: idealyst-native
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: idea-chat
+      - name: Tests
+        working-directory: idea-chat
+        run: cargo test -p chat-model -p chat-api -p call-rate -p call-relay
