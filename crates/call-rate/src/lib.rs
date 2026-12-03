@@ -410,8 +410,8 @@ impl LossMeter {
 /// always arrives (at a quarter of its rate at worst).
 pub const THROTTLE_MAX: u8 = 3;
 /// Download loss over this steps a level down. A share's opening burst of keyframe packets and a receiver's loss
-/// estimate both spike briefly, and at 8% they stepped real viewers down to nothing; 15% is a link that is really failing.
-const THROTTLE_LOSS: f64 = 0.15;
+/// estimate both spike briefly, and at 8% they stepped real viewers down to nothing; 25% is a link that is really failing.
+const THROTTLE_LOSS: f64 = 0.25;
 /// Under this for [`THROTTLE_CLEAR_MS`] steps a level back up.
 const THROTTLE_CLEAR: f64 = 0.02;
 /// Between steps down: long enough for the last one to show in the loss.
