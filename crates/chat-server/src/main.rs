@@ -201,17 +201,22 @@ fn start_relay(cfg: &Config) -> (String, Option<Arc<dyn Fn(String) + Send + Sync
             }
         }
     }
+    let throttle_on = !matches!(env("CALL_RELAY_THROTTLE").as_deref(), Some("off" | "0" | "false"));
     match bound {
         Some((addr, listener)) => {
             let handle = call_relay::spawn(
                 listener,
                 call_relay::Config {
                     auth: Some(call_relay::Auth { secret: cfg.call_secret.clone(), max_ttl: Duration::from_secs(15 * 60) }),
-                    throttle: true,
+                    // The relay holds video back from a receiver whose download looks lossy. On unless
+                    // CALL_RELAY_THROTTLE is off/0/false: the switch exists to find out whether it is what
+                    // keeps a screen share from showing.
+                    throttle: throttle_on,
                     ..Default::default()
                 },
             );
             println!("  relay  → {} (udp {})", cfg.relay_public_url, addr);
+            println!("  relay  throttle: {}", if throttle_on { "on" } else { "off (CALL_RELAY_THROTTLE)" });
             let handle = Arc::new(handle);
             let revoke: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |token: String| {
                 let handle = handle.clone();
