@@ -47,4 +47,11 @@ jobs:
           workspaces: idea-chat
       - name: Tests
         working-directory: idea-chat
-        run: cargo test -p chat-model -p chat-api -p call-rate -p call-relay
+        run: |
+          set -o pipefail
+          cargo test -p chat-model -p chat-api -p call-rate -p call-relay 2>&1 | tee test.log
+      # On failure, the errors become annotations on the run page (readable without opening the full log).
+      - name: Summarise failures
+        if: failure()
+        working-directory: idea-chat
+        run: grep -E "^error|panicked at|FAILED|could not|failed to" test.log | head -40 | sed 's/^/::error::/' || true
