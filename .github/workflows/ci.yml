@@ -36,6 +36,8 @@ jobs:
           repository: IdealystIO/idealyst-native
           ref: 26a4aff7434b1c6169bbad6131ba4bedeff7f8c2
           path: idealyst-native
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
