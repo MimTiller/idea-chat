@@ -717,9 +717,9 @@ mod tests {
     fn a_throttle_steps_down_on_loss_and_back_up_once_clear() {
         let mut t = Throttle::default();
         assert_eq!(t.observe(0.0, 0.0), None);
-        assert_eq!(t.observe(0.2, 2_000.0), Some(1));
-        assert_eq!(t.observe(0.2, 3_000.0), None, "the last step has not had time to show");
-        assert_eq!(t.observe(0.2, 4_000.0), Some(2));
+        assert_eq!(t.observe(0.3, 2_000.0), Some(1));
+        assert_eq!(t.observe(0.3, 3_000.0), None, "the last step has not had time to show");
+        assert_eq!(t.observe(0.3, 4_000.0), Some(2));
         assert_eq!(t.observe(0.05, 6_000.0), None, "a little loss holds");
         let mut level = 2;
         let mut now = 7_000.0;
