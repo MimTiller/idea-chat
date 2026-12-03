@@ -60,25 +60,35 @@ const SCREEN_BITRATE_MIN: u32 = 250_000;
 /// joiner asks for one on demand.
 const SCREEN_KEY_MS: u32 = 20_000;
 
-/// What a screen share is sent at: the size the browser is asked for, the frame rate and the bitrate ceiling. Discord's
-/// own presets are 720p / 1080p at 30 fps; the relay's temporal layers still halve and quarter the rate for a viewer
-/// whose link cannot carry it.
+/// What a screen share is sent at: the picture height the browser is asked for (720 or 1080), the frame rate (15, 30 or 60)
+/// and, from the two, the bitrate ceiling. The relay's temporal layers still halve and quarter the rate for a viewer whose
+/// link cannot carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScreenQuality {
-    /// 1280x720, 30 fps, up to 1.8 Mb/s.
-    P720,
-    /// 1920x1080, 30 fps, up to 3 Mb/s.
-    P1080,
+pub struct ScreenQuality {
+    pub height: u32,
+    pub fps: u32,
 }
 
 impl ScreenQuality {
-    pub fn width(self) -> u32 { match self { ScreenQuality::P720 => 1280, ScreenQuality::P1080 => 1920 } }
-    pub fn height(self) -> u32 { match self { ScreenQuality::P720 => 720, ScreenQuality::P1080 => 1080 } }
-    pub fn fps(self) -> u32 { 30 }
-    pub fn bitrate(self) -> u32 { match self { ScreenQuality::P720 => 1_800_000, ScreenQuality::P1080 => 3_000_000 } }
+    /// A request, snapped to what is offered: 720 or 1080 high, 15, 30 or 60 frames per second.
+    pub fn new(height: u32, fps: u32) -> ScreenQuality {
+        ScreenQuality {
+            height: if height >= 1080 { 1080 } else { 720 },
+            fps: if fps >= 60 { 60 } else if fps >= 30 { 30 } else { 15 },
+        }
+    }
+    pub fn width(self) -> u32 { if self.height >= 1080 { 1920 } else { 1280 } }
+    /// The ceiling, bits per second: 720p30 1.8 Mb/s and 1080p30 3 Mb/s, scaled by the frame rate (a still page needs
+    /// little more at 60; a scrolling one needs it).
+    pub fn bitrate(self) -> u32 {
+        let base = if self.height >= 1080 { 3_000_000.0 } else { 1_800_000.0 };
+        let scale = match self.fps { 15 => 0.7, 60 => 1.6, _ => 1.0 };
+        (base * scale) as u32
+    }
     /// "720p · 30 fps", for the picker.
-    pub fn label(self) -> String { format!("{}p · {} fps", self.height(), self.fps()) }
+    pub fn label(self) -> String { format!("{}p · {} fps", self.height, self.fps) }
 }
+
 /// The least time between bitrate changes on one track. A change reconfigures
 /// the encoder, which costs a keyframe.
 const RATE_GAP_MS: f64 = 2_000.0;
@@ -431,7 +441,7 @@ impl Video {
             control,
             me: Cell::new(0),
             senders: RefCell::new(HashMap::new()),
-            screen_quality: Cell::new(ScreenQuality::P720),
+            screen_quality: Cell::new(ScreenQuality::new(720, 30)),
             remotes: RefCell::new(HashMap::new()),
             clocks: RefCell::new(av_sync::Clocks::default()),
             frames: RefCell::new(None),
@@ -471,9 +481,9 @@ impl Video {
         self.0.screen_quality.get()
     }
 
-    /// The same by picture height, for callers that do not name the type: 1080 for 1080p, anything else 720p.
-    pub fn set_screen_height(&self, height: u32) {
-        self.set_screen_quality(if height >= 1080 { ScreenQuality::P1080 } else { ScreenQuality::P720 });
+    /// The same by numbers, for callers that do not name the type: 720 or 1080 high, 15, 30 or 60 frames per second.
+    pub fn set_screen_options(&self, height: u32, fps: u32) {
+        self.set_screen_quality(ScreenQuality::new(height, fps));
     }
 
     /// Turn the camera on or off.
@@ -523,7 +533,7 @@ impl Video {
         });
         // SAFETY: a live closure handle, kept alive across the await below.
         let q = self.0.screen_quality.get();
-        unsafe { js_screen_open(done.as_js().raw(), q.fps(), q.width(), q.height()) };
+        unsafe { js_screen_open(done.as_js().raw(), q.fps, q.width(), q.height) };
         let stream = rx.await.map_err(|_| "screen share: the browser never answered".to_string())?;
         drop(done);
         if stream.is_null() || stream.is_undefined() {
@@ -539,7 +549,7 @@ impl Video {
         preview.set_native_source(Rc::new(native));
         drop(writer);
         let q = self.0.screen_quality.get();
-        self.start(TRACK_SCREEN, stream.raw(), preview, Some(stream), (SCREEN_BITRATE_MIN, q.bitrate()), q.fps(), SCREEN_KEY_MS)?;
+        self.start(TRACK_SCREEN, stream.raw(), preview, Some(stream), (SCREEN_BITRATE_MIN, q.bitrate()), q.fps, SCREEN_KEY_MS)?;
         log("[call-video] screen share on");
         Ok(())
     }
