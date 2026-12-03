@@ -13,12 +13,15 @@ call-e2ee = { workspace = true }
 call-rate = { workspace = true }
 
 # The session is web-only, like the media under it.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
 runtime-core = { workspace = true, features = ["async-driver"] }
 datagram = { workspace = true }
-# For fetching a fresh grant from a renew URL.
 net = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Location", "console", "Crypto"] }

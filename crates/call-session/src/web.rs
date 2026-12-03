@@ -1,4 +1,4 @@
-//! The web session; see the crate docs.
+//! The session (web and native alike); see the crate docs. The few platform calls are at the bottom.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -389,6 +389,7 @@ impl Call {
 
 impl Call {
     /// Whether [`sync_screen_audio`] has something to do.
+    #[cfg(target_arch = "wasm32")]
     pub fn screen_audio_out_of_sync(&self) -> bool {
         self.audio.screen_out_of_sync(self.video.screen_on() && self.video.screen_audio().is_some())
     }
@@ -413,6 +414,7 @@ fn announce_mic(link: &Link, on: bool) {
 /// Start or stop sending the screen share's audio to match the share. Called
 /// from the page's frame loop, so it follows the share whichever way it
 /// changes — including being stopped from the browser's own control.
+#[cfg(target_arch = "wasm32")]
 pub async fn sync_screen_audio(active: &Rc<RefCell<Option<Call>>>) {
     let job = {
         let slot = active.borrow();
@@ -598,9 +600,7 @@ fn spawn_receive(
     let renewal = Rc::new(Cell::new(0u64));
     // `?lipsync=off` on the page shows video the moment it decodes, as before
     // lip sync — for hearing the difference, and for measuring it.
-    let lipsync = !web_sys::window()
-        .and_then(|w| w.location().search().ok())
-        .is_some_and(|q| q.contains("lipsync=off"));
+    let lipsync = !lipsync_off();
     runtime_core::driver::spawn_async(async move {
         loop {
             match link.recv().await {
@@ -796,7 +796,19 @@ fn schedule_renewal(link: &Link, renew: Renew, secs: u64, generation: &Rc<Cell<u
     });
 }
 
+/// Whether the page asked for `?lipsync=off` (video shown as it decodes). Web only.
+#[cfg(target_arch = "wasm32")]
+fn lipsync_off() -> bool {
+    web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|q| q.contains("lipsync=off"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lipsync_off() -> bool {
+    false
+}
+
 /// A random id for our KID, from the browser's CSPRNG.
+#[cfg(target_arch = "wasm32")]
 fn random_u32() -> Result<u32, String> {
     let mut bytes = [0u8; 4];
     web_sys::window()
@@ -807,12 +819,21 @@ fn random_u32() -> Result<u32, String> {
     Ok(u32::from_be_bytes(bytes))
 }
 
+/// A random id for our KID, from the OS.
+#[cfg(not(target_arch = "wasm32"))]
+fn random_u32() -> Result<u32, String> {
+    let mut bytes = [0u8; 4];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("no system randomness: {e}"))?;
+    Ok(u32::from_be_bytes(bytes))
+}
+
 async fn fetch_url(url: &str) -> Result<String, String> {
     let response = net::Client::new().get(url).send().await.map_err(|e| e.to_string())?;
     let body = response.bytes().await.map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
+#[cfg(target_arch = "wasm32")]
 async fn sleep(ms: i32) {
     let promise = js_sys::Promise::new(&mut |resolve, _reject| {
         if let Some(window) = web_sys::window() {
@@ -822,6 +843,21 @@ async fn sleep(ms: i32) {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+async fn sleep(ms: i32) {
+    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    runtime_core::after_ms_detached(ms.max(0), move || {
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn log(message: &str) {
     web_sys::console::log_1(&message.into());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn log(message: &str) {
+    eprintln!("{message}");
 }

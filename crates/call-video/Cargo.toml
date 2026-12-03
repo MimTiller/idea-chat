@@ -14,10 +14,11 @@ runtime-scene = { workspace = true }
 idealyst = { workspace = true }
 
 # The codec is the browser's (WebCodecs), so all of it is web-only.
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 idea-ui = { workspace = true }
 media-stream = { workspace = true }
-futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Performance", "console", "MediaStream"] }
 # The camera, the `<video>` that shows a stream, and web-glue — the

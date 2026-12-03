@@ -28,7 +28,17 @@
 //!
 //! Shared by quic-call and Hearth. Web-only, like the media under it.
 
-#[cfg(target_arch = "wasm32")]
+// The session: web and native alike (the file keeps its old name; the platform calls are at its bottom).
 mod web;
-#[cfg(target_arch = "wasm32")]
 pub use web::*;
+
+/// Native: no screen share sound (a browser MediaStream), so never out of sync and nothing to start.
+#[cfg(not(target_arch = "wasm32"))]
+impl Call {
+    pub fn screen_audio_out_of_sync(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn sync_screen_audio(_active: &std::rc::Rc<std::cell::RefCell<Option<Call>>>) {}
