@@ -109,6 +109,46 @@ async fn email_codes_are_single_use_and_lock_after_too_many_guesses() {
 }
 
 #[tokio::test]
+async fn a_verification_code_survives_checking_and_is_used_up_only_with_the_verification() {
+    let Some(db) = db().await else { return };
+    let ana = account(&db, "ana_peek").await;
+    assert!(!db.account(ana).await.unwrap().verified);
+    let code = db.issue_code(ana, CodePurpose::Verify, time::Duration::minutes(15)).await.unwrap();
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    // A wrong code still costs an attempt.
+    assert_eq!(db.peek_code(ana, CodePurpose::Verify, wrong).await.unwrap(), CodeCheck::Wrong);
+    // A right one stays valid however often it is checked: a login that fails afterwards can be tried again.
+    assert_eq!(db.peek_code(ana, CodePurpose::Verify, &code).await.unwrap(), CodeCheck::Ok);
+    assert_eq!(db.peek_code(ana, CodePurpose::Verify, &code).await.unwrap(), CodeCheck::Ok);
+    assert!(!db.account(ana).await.unwrap().verified, "checking alone verifies nothing");
+    // Using it up verifies the email, once.
+    assert!(db.verify_with_code(ana).await.unwrap());
+    assert!(db.account(ana).await.unwrap().verified);
+    assert!(!db.verify_with_code(ana).await.unwrap(), "a second request with the same code finds none left");
+    assert_eq!(db.peek_code(ana, CodePurpose::Verify, &code).await.unwrap(), CodeCheck::Expired);
+}
+
+#[tokio::test]
+async fn peeking_locks_after_too_many_wrong_guesses_and_a_new_code_starts_over() {
+    let Some(db) = db().await else { return };
+    let ben = account(&db, "ben_peek").await;
+    let code = db.issue_code(ben, CodePurpose::Verify, time::Duration::minutes(15)).await.unwrap();
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    for _ in 0..4 {
+        assert_eq!(db.peek_code(ben, CodePurpose::Verify, wrong).await.unwrap(), CodeCheck::Wrong);
+    }
+    assert_eq!(db.peek_code(ben, CodePurpose::Verify, wrong).await.unwrap(), CodeCheck::Locked);
+    assert_eq!(db.peek_code(ben, CodePurpose::Verify, &code).await.unwrap(), CodeCheck::Locked, "locked even for the right code");
+    // Asking for another code replaces it and starts the count again.
+    let fresh = db.issue_code(ben, CodePurpose::Verify, time::Duration::minutes(15)).await.unwrap();
+    assert_eq!(db.peek_code(ben, CodePurpose::Verify, &fresh).await.unwrap(), CodeCheck::Ok);
+    // Resetting is untouched: it still uses its code up when it is checked.
+    let reset = db.issue_code(ben, CodePurpose::Reset, time::Duration::minutes(15)).await.unwrap();
+    assert_eq!(db.check_code(ben, CodePurpose::Reset, &reset).await.unwrap(), CodeCheck::Ok);
+    assert_eq!(db.check_code(ben, CodePurpose::Reset, &reset).await.unwrap(), CodeCheck::Expired);
+}
+
+#[tokio::test]
 async fn a_new_space_has_an_owner_and_starter_channels() {
     let Some(db) = db().await else { return };
     let ana = account(&db, "ana").await;

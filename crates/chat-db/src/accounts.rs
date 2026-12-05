@@ -251,6 +251,37 @@ impl Db {
 
     /// Check a code. A right one is used up; a wrong one costs an attempt.
     pub async fn check_code(&self, user: Id, purpose: CodePurpose, code: &str) -> Result<CodeCheck> {
+        self.check_code_inner(user, purpose, code, true).await
+    }
+
+    /// Check a code without using it up: a right one stays valid, so a step after it that fails (the login, which
+    /// needs the session store) can be tried again with the same code. A wrong one still costs an attempt.
+    pub async fn peek_code(&self, user: Id, purpose: CodePurpose, code: &str) -> Result<CodeCheck> {
+        self.check_code_inner(user, purpose, code, false).await
+    }
+
+    /// Use up `user`'s verification code and mark the email verified, in one transaction. `false` when there was no
+    /// code left to use (another request with the same code got there first); then nothing changes.
+    pub async fn verify_with_code(&self, user: Id) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let used = sqlx::query("DELETE FROM email_codes WHERE user_id = $1 AND purpose = $2")
+            .bind(user)
+            .bind(CodePurpose::Verify.text())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if used == 0 {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE users SET email_verified_at = coalesce(email_verified_at, now()) WHERE id = $1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn check_code_inner(&self, user: Id, purpose: CodePurpose, code: &str, consume: bool) -> Result<CodeCheck> {
         let mut tx = self.pool.begin().await?;
         let row: Option<(String, i32, OffsetDateTime)> = sqlx::query_as(
             "SELECT code_hash, attempts, expires_at FROM email_codes WHERE user_id = $1 AND purpose = $2 FOR UPDATE",
@@ -271,11 +302,13 @@ impl Db {
         // belt-and-braces, since the attempt limit already bounds guessing.
         let same = given.len() == hash.len() && given.bytes().zip(hash.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
         if same {
-            sqlx::query("DELETE FROM email_codes WHERE user_id = $1 AND purpose = $2")
-                .bind(user)
-                .bind(purpose.text())
-                .execute(&mut *tx)
-                .await?;
+            if consume {
+                sqlx::query("DELETE FROM email_codes WHERE user_id = $1 AND purpose = $2")
+                    .bind(user)
+                    .bind(purpose.text())
+                    .execute(&mut *tx)
+                    .await?;
+            }
             tx.commit().await?;
             Ok(CodeCheck::Ok)
         } else {

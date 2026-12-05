@@ -52,10 +52,22 @@ mod body {
 
     pub async fn start(account: &Account) -> Result<Session, Failure> {
         let principal = Principal { user: account.id(), epoch: account.epoch };
-        let ticket = app().sessions.start(&principal).await.map_err(|e| {
-            eprintln!("[chat] session store: {e:?}");
-            fail(ApiError::Unavailable { message: "Couldn't sign you in right now. Try again.".into() })
-        })?;
+        // The session store is Redis, another server: after it restarts, the first request over the old connection
+        // fails with a broken pipe. A second try opens a fresh one, so a brief hiccup is not shown to the person.
+        let mut tries = 0u32;
+        let ticket = loop {
+            match app().sessions.start(&principal).await {
+                Ok(ticket) => break ticket,
+                Err(e) => {
+                    tries += 1;
+                    eprintln!("[chat] session store (try {tries} of 3): {e:?}");
+                    if tries >= 3 {
+                        return Err(fail(ApiError::Unavailable { message: "Couldn't sign you in right now. Try again.".into() }));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150 * u64::from(tries))).await;
+                }
+            }
+        };
         Ok(Session { token: ticket.token, me: account.me.clone() })
     }
 
@@ -82,7 +94,14 @@ mod body {
         a.mail.send(mail).await.map_err(|e| {
             eprintln!("[chat] mail: {e}");
             fail(ApiError::Unavailable { message: "We couldn't send the email. Try again shortly.".into() })
-        })
+        })?;
+        // No address and no code in the log: only that one went out, so mail trouble can be told from a quiet day.
+        let kind = match purpose {
+            CodePurpose::Verify => "verification",
+            CodePurpose::Reset => "reset",
+        };
+        eprintln!("[chat] mailed a {kind} code");
+        Ok(())
     }
 
     pub fn code_failure(check: CodeCheck) -> Failure {
@@ -153,12 +172,21 @@ pub async fn verify_email(email: String, code: String) -> Answer<Session> {
     if account.verified {
         return Err(fail(ApiError::invalid("code", "That code isn't right.")));
     }
-    match a.db.check_code(account.id(), CodePurpose::Verify, &code).await.map_err(db)? {
-        CodeCheck::Ok => a.db.mark_verified(account.id()).await.map_err(db)?,
+    match a.db.peek_code(account.id(), CodePurpose::Verify, &code).await.map_err(db)? {
+        CodeCheck::Ok => {}
         other => return Err(body::code_failure(other)),
     }
+    // The login comes first: it is the step that can fail (the session store is another server). The code is only
+    // used up, and the email marked verified, once it has worked, so a failure leaves the code valid and the person
+    // can simply try again. (Before, the code was used up first, and a failed login left an account that was
+    // verified but whose code then answered "That code isn't right.")
+    let session = body::start(&account).await?;
+    if !a.db.verify_with_code(account.id()).await.map_err(db)? {
+        return Err(fail(ApiError::invalid("code", "That code isn't right.")));
+    }
+    eprintln!("[chat] an email was verified");
     let account = a.db.account(account.id()).await.map_err(db)?;
-    body::start(&account).await
+    Ok(Session { token: session.token, me: account.me.clone() })
 }
 
 /// Send another verification code.
