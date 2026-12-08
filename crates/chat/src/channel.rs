@@ -20,7 +20,7 @@ use runtime_core::{
     JustifyContent, Length, Position, Ref, ScrollViewHandle,
 };
 
-use crate::bits::{day_label, Action, Empty, PersonAvatar};
+use crate::bits::{day_label, Action, Empty, MessageSkeleton, PersonAvatar};
 use crate::calls::VoiceStage;
 use crate::composer::Composer;
 use crate::context::ContextPanel;
@@ -245,7 +245,7 @@ pub fn ChannelStage(#[prop(static)] channel: Id) -> Element {
             view(style = StageMain()) {
                 Header(channel = channel)
                 match body.get() {
-                    Body::Waiting => { view(style = crate::bits::EmptyBox()) { Spinner(size = SpinnerSize::Large) } }
+                    Body::Waiting => { MessageSkeleton() }
                     Body::Missing => {
                         Empty(icon = HASH, title = "This isn't here".to_string(), body = "It may have been deleted, or you may have left.".to_string(), action = Some(("Go home".to_string(), cb(|| go(Place::Home)))))
                     }
@@ -429,7 +429,7 @@ fn TextBody(#[prop(static)] channel: Id) -> Element {
                     ChannelWelcome(channel = channel)
                 }
                 if state.get().loading && state.get().count == 0 {
-                    view(style = Older()) { Spinner(size = SpinnerSize::Large) }
+                    MessageSkeleton()
                 }
                 for row in rows, key = row_key(&row) {
                     match row {

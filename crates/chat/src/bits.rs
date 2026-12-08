@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use chat_model::{Id, Presence};
 use idea_ui::{
-    tone, typography_kind, variant, Avatar, AvatarSize, Tag, Button, Icon, IconButton, IconButtonSize, IdeaThemeRef,
-    IconButtonVariant, ToneRef, Typography,
+    tone, typography_kind, variant, Avatar, AvatarSize, Skeleton, SkeletonWidth, Tag, Button, Icon, IconButton,
+    IconButtonSize, IdeaThemeRef, IconButtonVariant, ToneRef, Typography,
 };
 use runtime_core::{
     component, memo, rx, stylesheet, ui, AlignItems, Element, FlexDirection, IconData, JustifyContent, Position,
@@ -332,6 +332,71 @@ pub fn Empty(
             }
             if let Some((label, on_click)) = action.clone() {
                 Button(label = label, on_click = on_click, variant = variant::Soft)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- skeletons
+
+stylesheet! {
+    /// The placeholder list itself, filling the space the rows will take.
+    pub SkeletonList<()> {
+        base(_t) {
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::Center,
+            padding_top: 8.0,
+            padding_bottom: 8.0,
+        }
+    }
+}
+
+stylesheet! {
+    /// A placeholder message row: the avatar disc's column beside the
+    /// name and body lines.
+    pub SkeletonRow<()> {
+        base(_t) {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            gap: 12.0,
+            padding_left: 16.0,
+            padding_right: 16.0,
+            padding_top: 6.0,
+            padding_bottom: 6.0,
+        }
+    }
+}
+
+stylesheet! {
+    /// The text column beside the avatar disc.
+    pub SkeletonLines<()> {
+        base(_t) {
+            flex_grow: 1.0,
+            flex_basis: 0.0,
+            min_width: 0.0,
+            flex_direction: FlexDirection::Column,
+            gap: 6.0,
+        }
+    }
+}
+
+/// Five placeholder message rows for while a channel's messages load: a
+/// grey avatar disc and a few text lines of different widths, shaped like
+/// the rows that arrive.
+#[component]
+pub fn MessageSkeleton() -> Element {
+    ui! {
+        view(style = SkeletonList()) {
+            for _ in 0..5 {
+                view(style = SkeletonRow()) {
+                    // The avatar's disc (AvatarSize::Md is 40 px).
+                    Skeleton(width = SkeletonWidth::Px(40.0), height = 40.0, radius = 999.0)
+                    view(style = SkeletonLines()) {
+                        Skeleton(width = SkeletonWidth::ThreeQuarter, height = 12.0, radius = 4.0)
+                        Skeleton(width = SkeletonWidth::Half, height = 12.0, radius = 4.0)
+                    }
+                }
             }
         }
     }
