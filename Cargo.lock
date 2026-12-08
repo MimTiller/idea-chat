@@ -1107,7 +1107,7 @@ dependencies = [
  "runtime-vocabulary",
  "runtime-world",
  "serde_json",
- "web-glue 2.7.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -1460,7 +1460,7 @@ dependencies = [
  "runtime-scene",
  "runtime-vocabulary",
  "video",
- "web-glue 2.7.0",
+ "web-glue",
  "web-sys",
 ]
 
@@ -1485,7 +1485,7 @@ dependencies = [
  "runtime-core",
  "runtime-vocabulary",
  "thiserror 2.0.21",
- "web-glue 2.7.0",
+ "web-glue",
  "windows",
 ]
 
@@ -1757,7 +1757,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "runtime-core",
  "runtime-vocabulary",
- "web-glue 2.2.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -2239,7 +2239,7 @@ checksum = "b684920a46a8b533c09791c4368506214ec0f90dec8a76958b201ceeded9306c"
 dependencies = [
  "runtime-shared",
  "url",
- "web-glue 2.2.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -2778,7 +2778,7 @@ dependencies = [
  "runtime-vocabulary",
  "serde",
  "thiserror 2.0.21",
- "web-glue 2.7.0",
+ "web-glue",
  "windows",
  "windows-core",
 ]
@@ -4062,7 +4062,7 @@ dependencies = [
  "runtime-tls",
  "runtime-vocabulary",
  "runtime-world",
- "web-glue 2.7.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -4866,7 +4866,7 @@ version = "1.10.0"
 dependencies = [
  "futures-channel",
  "runtime-tls",
- "web-glue 2.2.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -5053,7 +5053,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tungstenite 0.21.0",
- "web-glue 2.2.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -5804,7 +5804,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "runtime-core",
  "runtime-vocabulary",
- "web-glue 2.7.0",
+ "web-glue",
  "windows",
 ]
 
@@ -6424,7 +6424,7 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "runtime-tls",
- "web-glue 2.2.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -7953,7 +7953,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "serde",
  "serde_json",
- "web-glue 2.2.0",
+ "web-glue",
 ]
 
 [[package]]
@@ -9090,7 +9090,7 @@ dependencies = [
  "runtime-tls",
  "runtime-vocabulary",
  "runtime-world",
- "web-glue 2.2.0",
+ "web-glue",
  "windows",
  "windows-core",
  "windows-numerics",
@@ -9336,13 +9336,7 @@ dependencies = [
 
 [[package]]
 name = "web-glue"
-version = "2.2.0"
-
-[[package]]
-name = "web-glue"
-version = "2.7.0"
-source = "sparse+https://crates.idealyst.io/index/"
-checksum = "c76cde6d986c1dfc9dde2ab7196e5901f1666589213814da8bdf256d3ce9c130"
+version = "2.6.0"
 dependencies = [
  "wasm-bindgen",
 ]
