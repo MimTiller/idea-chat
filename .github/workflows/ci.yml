@@ -1,5 +1,5 @@
 # Checks on every push to unified and every pull request: the chat model, API and relay-rate tests, with a real Postgres.
-# The workspace expects idealyst-native checked out beside it (path dependencies), at the revision the server is built against.
+# The framework crates come from the idealyst registry (see Cargo.toml), so no sibling checkout is needed.
 name: CI
 
 on:
@@ -31,11 +31,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: idea-chat
-      - uses: actions/checkout@v4
-        with:
-          repository: IdealystIO/idealyst-native
-          ref: 26a4aff7434b1c6169bbad6131ba4bedeff7f8c2
-          path: idealyst-native
       - name: System packages
         run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev
       # Pinned to the compiler the server is built and deployed with, so a new Rust release cannot break CI on its own.
