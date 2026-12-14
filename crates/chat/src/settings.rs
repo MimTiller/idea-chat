@@ -8,7 +8,7 @@ use icons_lucide::{LAPTOP, LOG_OUT, SHIELD_CHECK, TRASH_2, X};
 use idea_ui::components::card::variant as card_variant;
 use idea_ui::{
     tone, typography_kind, variant, Alert, AvatarSize, Button, Card, Divider, Field, Icon, IdeaThemeRef, ListItem, Modal,
-    SegmentOption, SegmentedControl, Select, SelectOption, Textarea, Typography,
+    Select, SelectOption, Switch, Textarea, Typography,
 };
 use runtime_core::{
     component, effect, memo, rx, signal, stylesheet, ui, AlignItems, Element, FlexDirection, FontWeight,
@@ -377,10 +377,10 @@ fn AppearancePage() -> Element {
         view(style = crate::bits::Col()) {
             Title(text = "Appearance".to_string())
             Typography(content = "THEME".to_string(), kind = typography_kind::Overline, muted = true)
-            SegmentedControl(
-                value = rx!(if ui.dark.get() { "dark".to_string() } else { "light".to_string() }),
-                on_change = cb1(move |v: String| ui.dark.set(v == "dark")),
-                options = vec![SegmentOption::new("light", "Light".to_string()), SegmentOption::new("dark", "Dark".to_string())],
+            Switch(
+                value = ui.dark,
+                on_change = cb1(move |v: bool| ui.dark.set(v)),
+                accessibility_label = Some("Dark theme".to_string()),
             )
         }
     }
