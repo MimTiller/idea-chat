@@ -109,11 +109,36 @@ pub enum Delivery {
     Log,
     /// Send through the provider `email::configure`d at start.
     Send,
+    /// Development and test servers only: print like `Log`, and also write
+    /// each message to a file in `CHAT_MAIL_DIR` so a test agent (or a
+    /// script) can read the sign-up code without access to the server's
+    /// logs. Refused at start on an `https://` public URL.
+    File,
 }
 
 pub struct Mailer {
     pub delivery: Delivery,
     pub from: email::Mailbox,
+    /// Where `Delivery::File` writes; unused otherwise.
+    pub dir: Option<std::path::PathBuf>,
+}
+
+/// File name safe to create for a recipient address.
+fn safe_name(address: &str) -> String {
+    address.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_' | '+') { c } else { '_' }).collect()
+}
+
+/// Write one message under `dir`: a timestamped file, and
+/// `latest/<address>.txt` holding only the newest one for that recipient.
+fn write_mail(dir: &std::path::Path, to: &str, subject: &str, body: &str) -> std::io::Result<()> {
+    let text = format!("to: {to}\nsubject: {subject}\n\n{body}\n");
+    let name = safe_name(to);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    std::fs::create_dir_all(dir.join("latest"))?;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::fs::write(dir.join(format!("{ms}-{seq}-{name}.txt")), &text)?;
+    std::fs::write(dir.join("latest").join(format!("{name}.txt")), &text)
 }
 
 /// One email: a heading, what happened, the code to type, a button that
@@ -203,7 +228,7 @@ impl chat_api::srv::Mailer for Mailer {
         let email = compose(mail, self.from.clone());
         Box::pin(async move {
             match self.delivery {
-                Delivery::Log => {
+                Delivery::Log | Delivery::File => {
                     let to: Vec<&str> = email.to.iter().map(|m| m.address.as_str()).collect();
                     println!(
                         "[mail] to {} — {}\n{}\n[mail] end",
@@ -211,6 +236,13 @@ impl chat_api::srv::Mailer for Mailer {
                         email.subject,
                         email.text.as_deref().unwrap_or("")
                     );
+                    if let (Delivery::File, Some(dir)) = (self.delivery, self.dir.as_deref()) {
+                        for address in &to {
+                            if let Err(e) = write_mail(dir, address, &email.subject, email.text.as_deref().unwrap_or("")) {
+                                eprintln!("[mail] could not write to {}: {e}", dir.display());
+                            }
+                        }
+                    }
                     Ok(())
                 }
                 Delivery::Send => email::send(email).await.map(|_| ()).map_err(|e| e.to_string()),
@@ -222,6 +254,22 @@ impl chat_api::srv::Mailer for Mailer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// File delivery keeps every message and a `latest/` copy per recipient,
+    /// and an address cannot escape the folder.
+    #[test]
+    fn file_delivery_writes_latest_per_recipient_and_stays_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("chat-mail-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_mail(&dir, "a@x.test", "first", "code 111111").unwrap();
+        write_mail(&dir, "a@x.test", "second", "code 222222").unwrap();
+        write_mail(&dir, "../../evil@x.test", "s", "b").unwrap();
+        let latest = std::fs::read_to_string(dir.join("latest/a@x.test.txt")).unwrap();
+        assert!(latest.contains("222222") && !latest.contains("111111"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with("-a@x.test.txt")).count(), 2, "both messages kept");
+        assert!(dir.join("latest/.._.._evil@x.test.txt").exists(), "path separators are replaced, not followed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The letter must stack in clients that ignore flexbox, so its rendered
     /// HTML must have no flex layout at all: plain blocks with explicit

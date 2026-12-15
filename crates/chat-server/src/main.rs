@@ -51,6 +51,10 @@ struct Config {
     redis_url: Option<String>,
     /// `CHAT_MAILER`: `log` (default), `ses` or `smtp`.
     mailer: mail::Delivery,
+    /// With `CHAT_MAILER=file` (development and test servers only; refused
+    /// when `CHAT_PUBLIC_URL` is `https://`): `CHAT_MAIL_DIR`, the folder each
+    /// message is written to, newest per recipient under `latest/`.
+    mail_dir: Option<PathBuf>,
     /// With `CHAT_MAILER=smtp`: `CHAT_SMTP_HOST` (default `smtp.gmail.com`),
     /// `CHAT_SMTP_PORT` (default 587, STARTTLS; 465 means implicit TLS),
     /// `CHAT_SMTP_USER` and `CHAT_SMTP_PASSWORD_FILE` (the file holding the
@@ -120,8 +124,10 @@ impl Config {
             mailer: match env("CHAT_MAILER").as_deref() {
                 Some("ses") | Some("smtp") => mail::Delivery::Send,
                 Some("log") | None => mail::Delivery::Log,
-                Some(other) => panic!("CHAT_MAILER is `log`, `ses` or `smtp`, not `{other}`"),
+                Some("file") => mail::Delivery::File,
+                Some(other) => panic!("CHAT_MAILER is `log`, `file`, `ses` or `smtp`, not `{other}`"),
             },
+            mail_dir: env("CHAT_MAIL_DIR").map(PathBuf::from),
             smtp: env("CHAT_MAILER").as_deref() == Some("smtp"),
             mail_from: env("CHAT_MAIL_FROM").unwrap_or_else(|| "Idea Chat <no-reply@localhost>".into()),
             s3_endpoint: env("S3_ENDPOINT").or_else(|| Some("http://localhost:59000".into())).filter(|e| e != "aws"),
@@ -351,6 +357,15 @@ async fn main() {
     // Browsers send Origin on every cross-site write; native clients send none.
     server_kit::install_middleware(server_kit::csrf_guard([cfg.public_url.clone()]));
 
+    if cfg.mailer == mail::Delivery::File {
+        // The sign-up codes land in plain files: never on a public https site.
+        if cfg.public_url.starts_with("https://") {
+            panic!("CHAT_MAILER=file is for development servers only; CHAT_PUBLIC_URL is https, so refusing to start");
+        }
+        if cfg.mail_dir.is_none() {
+            panic!("CHAT_MAILER=file needs CHAT_MAIL_DIR");
+        }
+    }
     if cfg.mailer == mail::Delivery::Send {
         if cfg.smtp {
             email::configure(smtp::SmtpProvider::from_env().unwrap_or_else(|e| panic!("[chat] {e}")));
@@ -377,7 +392,7 @@ async fn main() {
     chat_api::srv::install(App {
         db,
         sessions,
-        mail: Arc::new(mail::Mailer { delivery: cfg.mailer, from }),
+        mail: Arc::new(mail::Mailer { delivery: cfg.mailer, from, dir: cfg.mail_dir.clone() }),
         files,
         calls: Calls { secret: cfg.call_secret.clone(), relay_url: cfg.relay_public_url.clone(), cert_hash, revoke },
         bus: Bus::start(),
@@ -407,6 +422,7 @@ async fn main() {
     println!("  app    → {}", cfg.public_url);
     println!("  mail   → {}", match cfg.mailer {
         mail::Delivery::Log => "printed here".to_string(),
+        mail::Delivery::File => format!("printed here and written to {}", cfg.mail_dir.as_deref().map(|d| d.display().to_string()).unwrap_or_default()),
         mail::Delivery::Send if cfg.smtp => "SMTP".to_string(),
         mail::Delivery::Send => "SES".to_string(),
     });
