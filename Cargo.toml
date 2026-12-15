@@ -106,8 +106,8 @@ idea-ui-mail       = { version = "16.0.0", registry = "idealyst" }
 # which are paths too. media-stream must be a path dep so denoise sees the same
 # copy. The [patch] section below redirects registry crates' transitive copies
 # to these paths too, giving the whole graph exactly one instance of each.
-denoise            = { path = "../idealyst-native-up/crates/sdk/client/denoise" }
-media-stream       = { path = "../idealyst-native-up/crates/sdk/client/media-stream" }
+denoise            = { git = "https://github.com/IdealystIO/idealyst-native", rev = "9bf60861712407182e7a9a5b0f14320cc18c195a" }
+media-stream       = { git = "https://github.com/IdealystIO/idealyst-native", rev = "9bf60861712407182e7a9a5b0f14320cc18c195a" }
 
 # Redirect registry crates to the local paths that denoise drags in, so that
 # every crate — path-based or registry-based — resolves to a single copy.
@@ -121,9 +121,9 @@ media-stream       = { path = "../idealyst-native-up/crates/sdk/client/media-str
 # runtime-tls likewise: the path media-stream pulls it by path, everything else
 # from the registry, and two copies means two sets of thread-locals.
 [patch."sparse+https://crates.idealyst.io/index/"]
-media-stream = { path = "../idealyst-native-up/crates/sdk/client/media-stream" }
-web-glue     = { path = "../idealyst-native-up/crates/runtime/web-glue" }
-runtime-tls  = { path = "../idealyst-native-up/crates/runtime/tls" }
+media-stream = { git = "https://github.com/IdealystIO/idealyst-native", rev = "9bf60861712407182e7a9a5b0f14320cc18c195a" }
+web-glue     = { git = "https://github.com/IdealystIO/idealyst-native", rev = "9bf60861712407182e7a9a5b0f14320cc18c195a" }
+runtime-tls  = { git = "https://github.com/IdealystIO/idealyst-native", rev = "9bf60861712407182e7a9a5b0f14320cc18c195a" }
 
 # Sigil's vault stretches passwords with 600k PBKDF2 rounds; unoptimised, a
 # debug build takes seconds per open. Optimising just the hash crates keeps
