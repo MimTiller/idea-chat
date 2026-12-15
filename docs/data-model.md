@@ -1,7 +1,7 @@
 # Data model and authentication — design
 
 Status: **the schema is built.** Migrations live in `crates/chat-db/migrations/`
-(five files, applied by `sqlx::migrate!` at connect) and `crates/hearth-db/migrations/`
+(thirteen files, `0001`-`0013`, applied by `sqlx::migrate!` at connect) and `crates/hearth-db/migrations/`
 (two files, same runner). This document describes the schema those migrations
 define, for both tiers; the auth-flow prose is still partly proposal. Open
 questions are collected at the end.
@@ -472,6 +472,9 @@ CREATE TABLE space_roles (
     name         text NOT NULL,
     permissions  bigint NOT NULL DEFAULT 0,
     position     integer NOT NULL DEFAULT 0,
+    colour       bigint,                              -- 0006: 0xRRGGBB, NULL = none
+    mentionable  boolean NOT NULL DEFAULT false,      -- 0007: `@RoleName` pings holders
+    hoist        boolean NOT NULL DEFAULT false,      -- 0013: own section in the member list
     PRIMARY KEY (space_id, role_id)
 );
 
@@ -554,7 +557,8 @@ new message reopens it; at most one direct exists per pair, found by
 
 ### 3.10 Chat tier: messages, attachments, reactions, read state, mutes
 
-Tables: `messages`, `attachments`, `reactions`, `pins`, `read_states`, `mutes`.
+Tables: `messages`, `attachments`, `reactions`, `pins`, `read_states`, `mutes`,
+`notification_settings`, `space_emoji`, `space_stickers`.
 
 ```sql
 CREATE TABLE messages (
@@ -568,6 +572,8 @@ CREATE TABLE messages (
     reply_to          uuid,
     mentions          uuid[] NOT NULL DEFAULT '{}',
     mentions_everyone boolean NOT NULL DEFAULT false,
+    mention_roles     uuid[] NOT NULL DEFAULT '{}',   -- 0007: role ids the body named
+    sticker           uuid REFERENCES space_stickers (sticker_id) ON DELETE SET NULL,  -- 0008
     thread_id         uuid REFERENCES channels (id) ON DELETE SET NULL,
     created_at        timestamptz NOT NULL DEFAULT now(),
     edited_at         timestamptz,
@@ -581,7 +587,7 @@ CREATE TABLE attachments (
     id           uuid PRIMARY KEY,
     uploader_id  uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     message_id   uuid REFERENCES messages (id) ON DELETE CASCADE,
-    purpose      text NOT NULL DEFAULT 'message' CHECK (purpose IN ('message', 'avatar', 'icon')),
+    purpose      text NOT NULL DEFAULT 'message' CHECK (purpose IN ('message', 'avatar', 'icon', 'emoji', 'sticker')),  -- emoji, sticker: 0008
     object_key   text NOT NULL UNIQUE,
     name         text NOT NULL,
     size         bigint NOT NULL,
@@ -622,7 +628,44 @@ CREATE TABLE mutes (
     target_id uuid NOT NULL,
     PRIMARY KEY (user_id, target_id)
 );
+
+-- 0009: a level and a mute expiry per space or channel, beside the plain mutes.
+CREATE TABLE notification_settings (
+    user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    scope       text NOT NULL CHECK (scope IN ('space', 'channel')),
+    target_id   uuid NOT NULL,
+    level       text CHECK (level IN ('all', 'mentions', 'nothing')),  -- NULL = inherit
+    muted_until bigint,   -- NULL = not muted, -1 = until turned off, else epoch-ms
+    PRIMARY KEY (user_id, target_id)
+);
+
+-- 0008: per-space custom emoji and stickers. Names are unique in a space.
+CREATE TABLE space_emoji (
+    space_id    uuid NOT NULL REFERENCES spaces (id) ON DELETE CASCADE,
+    emoji_id    uuid NOT NULL UNIQUE,
+    name        text NOT NULL,
+    upload_id   uuid NOT NULL REFERENCES attachments (id) ON DELETE CASCADE,
+    created_by  uuid NOT NULL REFERENCES users (id),
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (space_id, emoji_id),
+    CONSTRAINT space_emoji_name UNIQUE (space_id, name)
+);
+
+CREATE TABLE space_stickers (
+    space_id    uuid NOT NULL REFERENCES spaces (id) ON DELETE CASCADE,
+    sticker_id  uuid NOT NULL UNIQUE,
+    name        text NOT NULL,
+    description text NOT NULL DEFAULT '',
+    upload_id   uuid NOT NULL REFERENCES attachments (id) ON DELETE CASCADE,
+    created_by  uuid NOT NULL REFERENCES users (id),
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (space_id, sticker_id),
+    CONSTRAINT space_stickers_name UNIQUE (space_id, name)
+);
 ```
+
+(`space_stickers` is created before `messages.sticker` points at it; the doc shows
+`messages` first for reading order.)
 
 Differences from Hearth worth knowing: the chat tier grows a thread as its own
 channel (`thread_id`), not a `thread_root_id` on the reply; attachments are
@@ -729,7 +772,10 @@ had admins one backfilled `Admin` role whose id is the space's own, sets each
 member's `role_ids`, then drops the rank column and swaps the channel floors
 for `view_mask`/`post_mask`. `0003_everyone.sql` adds the space-wide baseline
 `everyone` mask every member holds whatever their roles say. `0005` adds
-per-role `allow`/`deny` overwrites per channel. Ownership is not a role here
+per-role `allow`/`deny` overwrites per channel. `0006` adds a role `colour` (the
+seeded Admin red, Moderator green; `0012` corrects the two numbers `0006`
+wrote), `0007` adds `mentionable` and `messages.mention_roles`, and `0013`
+adds `hoist` (own member-list section; on for the seeded Admin and Moderator). Ownership is not a role here
 at all: it is `spaces.owner_id`, a column no migration ever moves into a role.
 
 Role names in the schema as it stands: `owner`, `moderator`, `member` for
@@ -1181,6 +1227,9 @@ their own session until they signed out and back in.
 ## Source
 
 Read from: `0001_init.sql`, `0002_roles.sql`, `0003_everyone.sql`,
-`0004_bans.sql`, `0005_channel_overwrites.sql` (under `crates/chat-db/migrations/`),
+`0004_bans.sql`, `0005_channel_overwrites.sql`, `0006_role_colour.sql`,
+`0007_role_mentions.sql`, `0008_expressions.sql`, `0009_notification_settings.sql`,
+`0010_pins.sql`, `0011_profile_cosmetics.sql`, `0012_role_colour_fix.sql`,
+`0013_role_hoist.sql` (under `crates/chat-db/migrations/`),
 and `0001_initial.sql`, `0002_voice_presence.sql` (under
 `crates/hearth-db/migrations/`).
