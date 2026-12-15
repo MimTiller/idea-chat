@@ -10,8 +10,8 @@ description = "Real-time audio capture and output, off the main thread, with one
 # Native: idealyst's capture and playback SDKs (AudioRecord / AAudio on Android, cpal on desktop); the executor that hands
 # captured blocks to the main thread.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-microphone = { version = "9.1.0", registry = "idealyst" }
-audio-engine = { version = "7.0.0", registry = "idealyst" }
+microphone = { version = "18.0.0", registry = "idealyst" }
+audio-engine = { version = "15.0.0", registry = "idealyst" }
 media-stream = { workspace = true }
 runtime-core = { workspace = true, features = ["async-driver"] }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
