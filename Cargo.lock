@@ -942,9 +942,9 @@ dependencies = [
 
 [[package]]
 name = "backend-android-core"
-version = "6.0.0"
+version = "10.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "31d5983c92740dac32e915cfad86f8d7feee34797b5bceab8ea93a54ea64b979"
+checksum = "506c4408ab1736aa8db75572e0af0c7a2bcc335ca9d87f60a67a5685c25a6892"
 dependencies = [
  "android_logger",
  "jni 0.21.1",
@@ -956,18 +956,20 @@ dependencies = [
 
 [[package]]
 name = "backend-android-mobile"
-version = "9.7.0"
+version = "18.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "4a1ae401301972a6889330dd301ed1f3b0f968e0ed0d119b1984e3ed30a7a8bc"
+checksum = "75482cb96669f6d99159b24c9880bedf68f5c42bd8fefdeaeb958975602ce394"
 dependencies = [
  "android_logger",
  "backend-android-core",
  "backend-image-source",
+ "clipboard",
  "inventory",
  "jni 0.21.1",
  "log",
  "ndk-context",
  "ndk-sys",
+ "origin-headers",
  "raw-window-handle",
  "runtime-layout",
  "runtime-scene",
@@ -975,26 +977,28 @@ dependencies = [
  "runtime-tls",
  "runtime-vocabulary",
  "runtime-world",
+ "url-opener",
 ]
 
 [[package]]
 name = "backend-apple-core"
-version = "6.1.1"
+version = "11.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "1cca6491dcdda287abac4cb6ea0340e818d6d59a986f4cee9ba3d1c1da525aab"
+checksum = "9c7b7f536091187805e3a80fc3d3660354b71d76bedf05f0259ec8fde9ee46c8"
 dependencies = [
  "backend-image-source",
  "block2",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+ "origin-headers",
  "runtime-shared",
 ]
 
 [[package]]
 name = "backend-email"
-version = "8.0.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "e53deccb9a709d2d446bf11c706392680f889c6c5bf5b8e22280bf3b747d902b"
+checksum = "6706a0ba09b81cfa5b0a9fcdefd13f8209b206c16d88b1e6777100d24c2e05ae"
 dependencies = [
  "css",
  "runtime-scene",
@@ -1005,9 +1009,9 @@ dependencies = [
 
 [[package]]
 name = "backend-image-source"
-version = "6.0.0"
+version = "10.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "06d8af961a1a8c66ae40108493e1ef6704371058421fb2f6a2f38900e8245d86"
+checksum = "cfb6ad873dde46d52cc4a444e2f8c398cc81af8efc13995750fc65987d77c7dd"
 dependencies = [
  "resvg",
  "runtime-shared",
@@ -1015,9 +1019,9 @@ dependencies = [
 
 [[package]]
 name = "backend-ios-core"
-version = "6.0.1"
+version = "12.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "a512990e6c497f93cbdb2ae099bcd173c8cad8fce1ea50d43f1e35d9508c3b38"
+checksum = "712e2a25d98d958622e898766ef17577cdb8cc066d081eeedebd5724b8394168"
 dependencies = [
  "backend-apple-core",
  "block2",
@@ -1031,14 +1035,15 @@ dependencies = [
 
 [[package]]
 name = "backend-ios-mobile"
-version = "9.8.0"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "3818666d946eb18d0227d51173f9e9cfc75b8d9779689ada2b657e17ef423cc0"
+checksum = "301cbdfc7f151cd8824024a9da56b093b2a0c604d47bf684fefdf5e3e729490b"
 dependencies = [
  "backend-apple-core",
  "backend-image-source",
  "backend-ios-core",
  "block2",
+ "clipboard",
  "inventory",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
@@ -1049,19 +1054,22 @@ dependencies = [
  "runtime-shared",
  "runtime-vocabulary",
  "runtime-world",
+ "url-opener",
 ]
 
 [[package]]
 name = "backend-linux"
-version = "8.2.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "641e6be166ff7839763cd1a94556920c19243d1cb34065a54fab39061f53ca2f"
+checksum = "93a9d954c4dca7f43704d6d0d83b4aff4dfcc80a70022fd3f79ee085af132055"
 dependencies = [
  "backend-image-source",
+ "clipboard",
  "gtk4",
  "image",
  "inventory",
  "libc",
+ "origin-headers",
  "pango",
  "reqwest",
  "runtime-layout",
@@ -1069,17 +1077,19 @@ dependencies = [
  "runtime-shared",
  "runtime-vocabulary",
  "runtime-world",
+ "url-opener",
 ]
 
 [[package]]
 name = "backend-macos"
-version = "9.5.1"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "b1437653e42657e98c3565d81b345950edba415147b04ce1b7404392bc6beaf4"
+checksum = "08c0bd70b9f85fe1a3fac230ff2dcfe375e10648be757c461b264096f5c54c74"
 dependencies = [
  "backend-apple-core",
  "backend-image-source",
  "block2",
+ "clipboard",
  "inventory",
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
@@ -1090,13 +1100,14 @@ dependencies = [
  "runtime-shared",
  "runtime-vocabulary",
  "runtime-world",
+ "url-opener",
 ]
 
 [[package]]
 name = "backend-web"
-version = "10.8.0"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "9fa3d2e7d12970cc85cd435df5769d76ba32dd7dd5c0d69cd0417ea8c9d2959f"
+checksum = "1c90c05fe31e2751a5b3952fbb96ef5b5c25a8ae32965ae1c9e79ed4d5a78d73"
 dependencies = [
  "css",
  "inventory",
@@ -1107,23 +1118,27 @@ dependencies = [
  "runtime-vocabulary",
  "runtime-world",
  "serde_json",
+ "url-opener",
  "web-glue",
 ]
 
 [[package]]
 name = "backend-windows"
-version = "9.2.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "c85acdeccd07f1563779b91fe33c391f659cd9937af15de52c3b11d2861b47d4"
+checksum = "474be139ab90175fae08af713a4bf43c913420a2765025ac8f7166cc858b2ca7"
 dependencies = [
  "backend-image-source",
+ "clipboard",
  "image-webp",
+ "origin-headers",
  "raw-window-handle",
  "runtime-layout",
  "runtime-scene",
  "runtime-shared",
  "runtime-vocabulary",
  "runtime-world",
+ "url-opener",
  "windows",
  "windows-core",
  "windows-numerics",
@@ -1334,9 +1349,9 @@ dependencies = [
 
 [[package]]
 name = "cache"
-version = "9.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "6237a40e8f727d333368e15d688decebbda498dade9202a9c53530df6fd96dbf"
+checksum = "076c4582af87b8fc124716fb67a6a4846f6f7678d9b55c3affe4463747d2b022"
 dependencies = [
  "redis 0.27.6",
  "serde",
@@ -1466,9 +1481,9 @@ dependencies = [
 
 [[package]]
 name = "camera"
-version = "9.2.0"
+version = "18.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "800f212da813ce3190b9919615267097aa63bb08b823ce067daec2eb211942ec"
+checksum = "eb129d3f40e072ad8cbd0710454a60e49d19e58bf344b0f4e7916ced661c5d3e"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -1746,16 +1761,18 @@ dependencies = [
 
 [[package]]
 name = "clipboard"
-version = "8.0.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "797417a17a90c040e5693a1f23b52226f6919e651b26522c946d2c5594a063ff"
+checksum = "1207b32bd7321e0b738039b80946fd85cdbec69c27e412a1137e2a67d3e673ba"
 dependencies = [
  "arboard",
  "jni 0.21.1",
+ "libc",
  "ndk-context",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
  "runtime-core",
+ "runtime-shared",
  "runtime-vocabulary",
  "web-glue",
 ]
@@ -2072,9 +2089,9 @@ dependencies = [
 
 [[package]]
 name = "css"
-version = "6.2.0"
+version = "10.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "75fd6ed6102e2822a6d80027d8de6726c87717bffcb6357c3f1519853e28c55f"
+checksum = "1627b2c879cca0c03b69c66a968def537621d8881f48d0614cbcea742ee4ff1b"
 dependencies = [
  "runtime-shared",
 ]
@@ -2233,9 +2250,9 @@ dependencies = [
 
 [[package]]
 name = "deep-link"
-version = "9.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "b684920a46a8b533c09791c4368506214ec0f90dec8a76958b201ceeded9306c"
+checksum = "210c966b07c42d47567cd19eb99beef712ceb9868bcc3203399a6f39408baf38"
 dependencies = [
  "runtime-shared",
  "url",
@@ -2379,9 +2396,9 @@ dependencies = [
 
 [[package]]
 name = "dnd"
-version = "8.3.1"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "5a5950c8e5e8f3094136da7801431d20391e3caa293881bbe5c31e0748594148"
+checksum = "d183ec62bcf39d403a9acb729b0868fe59204791409ac78b22d1c3980768e285"
 dependencies = [
  "runtime-core",
  "runtime-shared",
@@ -2532,9 +2549,9 @@ dependencies = [
 
 [[package]]
 name = "email"
-version = "9.1.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "9672612f4b05313a94e2a4264ebf733848ac987bf09e4610b14038d9e45d6607"
+checksum = "5215ce16d01148af038e4c66d07b3688f38ac24cfc2d019e8ea4b7aa8c09361c"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -2759,9 +2776,9 @@ dependencies = [
 
 [[package]]
 name = "file-picker"
-version = "8.2.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "c9f9cdff697b8a2d5aa9b1a1b7eb3a15d8c3ad6b606b4f1e0ce6df130748d5bf"
+checksum = "473ad899d4d23362aedc04e23ad4fc395c4ec9977810839034b2ca096397d636"
 dependencies = [
  "ashpd",
  "backend-android-mobile",
@@ -3902,9 +3919,9 @@ dependencies = [
 
 [[package]]
 name = "icons-lucide"
-version = "8.0.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "ae3c05da6f79d6b0ef8ad5ec0a849f554e933120504a4e604e43a0b28fabe87d"
+checksum = "8dd14bc52cbaf314b400cc2d978cf3ce11486ed6ead3bc42cc682a539508f35f"
 dependencies = [
  "runtime-core",
 ]
@@ -4002,9 +4019,9 @@ dependencies = [
 
 [[package]]
 name = "idea-theme"
-version = "14.3.0"
+version = "22.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "b6c769624e4ec0b25c4071035a67ced9aeb0fbf3633c42e45babf32ca02908cb"
+checksum = "afc7e9871a9410e84d8136044010c0ed5fbf70763b60528f6e9d19eada5261d1"
 dependencies = [
  "runtime-core",
  "runtime-tls",
@@ -4013,9 +4030,9 @@ dependencies = [
 
 [[package]]
 name = "idea-ui"
-version = "24.8.0"
+version = "32.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "3d2911124b3239845580b4f1991085d3a3481c4c102261916ac80feb0c9c9829"
+checksum = "22d3ed956bf3ec216534a6548acb4c38d48fc48022a77537be43941399538773"
 dependencies = [
  "dnd",
  "idea-theme",
@@ -4027,9 +4044,9 @@ dependencies = [
 
 [[package]]
 name = "idea-ui-mail"
-version = "8.0.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "9efd4a23a014e696eedaa02219c5448b5a6ea37d43b28d08ebee6ed603ecc3d8"
+checksum = "8226d87206148e9bf44554c2b5402fc0b0db2e91ed505f8e881316940180667d"
 dependencies = [
  "runtime-core",
  "runtime-vocabulary",
@@ -4037,9 +4054,9 @@ dependencies = [
 
 [[package]]
 name = "idea-ui-nav"
-version = "21.0.0"
+version = "29.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "6d32966f5711cbb627d2023ea8ce2942b98e377b98c8042b858d7b8c38bce7ce"
+checksum = "97b5cf9b1c2969b35569af2e089d1c34139f1b419510840a5c39753a6cabe938"
 dependencies = [
  "idea-theme",
  "idea-ui",
@@ -4049,16 +4066,21 @@ dependencies = [
 
 [[package]]
 name = "idealyst"
-version = "9.2.0"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "f30824134d33b1e013e09f52c04f53726269c63e778cc57bbd16a13f8bd814f1"
+checksum = "dda4068b691ac29396db864a2a30a7ff10209b9786d2c18b1bdf341ae5472d5f"
 dependencies = [
+ "backend-android-mobile",
+ "backend-ios-mobile",
  "backend-web",
  "idealyst-macros",
+ "jni 0.21.1",
+ "log",
  "lol_alloc",
  "runtime-core",
  "runtime-macros",
  "runtime-scene",
+ "runtime-shared",
  "runtime-tls",
  "runtime-vocabulary",
  "runtime-world",
@@ -4067,9 +4089,9 @@ dependencies = [
 
 [[package]]
 name = "idealyst-macros"
-version = "2.0.0"
+version = "2.2.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "c86d2b2d7de8fd43f3775eeaa90cd95081eb999afc83aa6ba66300efac8a713d"
+checksum = "109e3d2872e6f44c8cc4c75e5c9403842448fde2c035bb4b472fdb3a53ac028b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5034,9 +5056,9 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "1.9.0"
+version = "2.2.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "c36f47f34c28b32f4ab4568734f251637b270f8d2b9ce71720cdbbd04fcdaa6e"
+checksum = "6e73d7d850500871bf1f9e77e41586efb6104af576c88fe7cda99bd0f8ee444f"
 dependencies = [
  "block2",
  "futures-channel",
@@ -5045,6 +5067,7 @@ dependencies = [
  "ndk-context",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+ "origin-headers",
  "reqwest",
  "serde",
  "serde_json",
@@ -5627,6 +5650,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "origin-headers"
+version = "0.1.0"
+source = "sparse+https://crates.idealyst.io/index/"
+checksum = "a0b2ed8d6529d18e93df12a556b4b3565a6b02a2967b607b824958799b3e1bdb"
+
+[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5791,9 +5820,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "permissions"
-version = "8.0.1"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "77dd9d4c26029ad9adb3f89afb4abd7afedc3605799b6397aafe447a65deb958"
+checksum = "1c13346e1effc742b3ab9ba2a4fdf39471860cab4fe69dcd818a20120f886e95"
 dependencies = [
  "backend-android-mobile",
  "backend-windows",
@@ -6206,9 +6235,9 @@ dependencies = [
 
 [[package]]
 name = "pubsub"
-version = "9.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "7333cd8a88338c32de1745d0d52d80bbbeecf2339e494ff6d9a02f50bca28048"
+checksum = "6e4208375ee9010be1c81d7be1cd395fca9ab9052457d43e1aafb37c6799919d"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -6419,7 +6448,7 @@ dependencies = [
 
 [[package]]
 name = "random"
-version = "6.0.0"
+version = "14.0.0"
 dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
@@ -6744,9 +6773,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-core"
-version = "8.1.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "8bb798c361e2007d37db9a774a7197fe9906c4e027cccdfad35288dc47b215b2"
+checksum = "74b5ffda60f3f53014344c85a62e40d9a71a1ce357fd9f8ef15c83861c058112"
 dependencies = [
  "runtime-macros",
  "runtime-shared",
@@ -6755,9 +6784,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-layout"
-version = "6.2.1"
+version = "11.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "e88145146f0fe09f0fc16d309831c7e75ab7007c9bbd6134898138de2f7865e2"
+checksum = "a44846f5af14cad61f43bd97dab5324a48493451c9e94489920cedfcdcab6e49"
 dependencies = [
  "runtime-shared",
  "taffy",
@@ -6765,18 +6794,18 @@ dependencies = [
 
 [[package]]
 name = "runtime-macros"
-version = "5.0.0"
+version = "9.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "0bed4f53d3191fb47677e94be9168e98b4b5bb21dc9a34935a6b6c40c12727a1"
+checksum = "4b18d0d4d593832dfeaff932931556b1bbdc11f2e2a5d0a7494d07de5d32e937"
 dependencies = [
  "runtime-macros-expand",
 ]
 
 [[package]]
 name = "runtime-macros-expand"
-version = "5.0.0"
+version = "9.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "d92b797dfe60ae4e2eb71f97feda24e4b5ecc08fe3963f6d69cf8e1af84dd048"
+checksum = "b1c1785520d81b3c5646dfe40ecda65d21736a03880e149fc1cd137e41e43b66"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6800,9 +6829,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-scene"
-version = "2.2.0"
+version = "3.2.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "ee467ea988f935436c8bbb20dcbc9b670fe842bac7fa39fb66a3431c092b954a"
+checksum = "e53820a4f57524ed1d6f4d3235256e8f0243bcd9e5dd092ace124a9a077d6091"
 dependencies = [
  "runtime-tls",
  "runtime-world",
@@ -6811,9 +6840,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-shared"
-version = "6.12.0"
+version = "10.2.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "0e541d71bc5189fe9143c3b906b85a9ee139f23673959e1755a94cdf9e5c9cd6"
+checksum = "7f54cc2143865fb702a17d7e8be341d62abda7cdc044309db8f02b6715bf276c"
 dependencies = [
  "bitflags 2.13.2",
  "log",
@@ -6844,10 +6873,11 @@ version = "0.1.1"
 
 [[package]]
 name = "runtime-vocabulary"
-version = "9.14.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "ea7f8e51a86b6a28d12a7433f30d64abca6c090a5e7debbf9c0a78365dfd4403"
+checksum = "aef34691cb624c35dcbf55188fbe62ff8ed9be995584cb02354486b8035850eb"
 dependencies = [
+ "origin-headers",
  "runtime-scene",
  "runtime-shared",
  "runtime-template",
@@ -6858,9 +6888,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-world"
-version = "1.13.0"
+version = "2.2.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "bf8370692aa88f7b4cf2b511b852151370212772bc0861f5f98e32656529455f"
+checksum = "9e6ab92180aa4d0973a2176b28f9cc9666e0a4b2c53934f01bc808db373e54dc"
 dependencies = [
  "runtime-tls",
  "rustc-hash",
@@ -7315,9 +7345,9 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "9.1.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "18c1971c0b8e82f0b0d902ce842ccaa320fd7abb300225d550f2d81216751434"
+checksum = "7756116c5ebda2f62bfafce7d396dae60231ae67fb73aef6640ed9453f8bd625"
 dependencies = [
  "axum",
  "futures-channel",
@@ -7338,9 +7368,9 @@ dependencies = [
 
 [[package]]
 name = "server-kit"
-version = "9.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "74070ad96f4ac13d7094369c8855310fa5958df0ed883dbde96b64cdcdbba91a"
+checksum = "d339fb53868bd0a431a05c5bebdda9c199a8efb8fc0f43052f04408e00c72315"
 dependencies = [
  "cache",
  "getrandom 0.2.17",
@@ -7943,9 +7973,9 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "8.0.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "0f3a60cc5492be7a9a22537cfba51ad52d956ea540fd0bf6875ba9dcf7465404"
+checksum = "76761ef5f870e726cba917f1eedeed69cebac4611c450aa6cad054eb7ac858a1"
 dependencies = [
  "jni 0.21.1",
  "ndk-context",
@@ -8011,9 +8041,9 @@ dependencies = [
 
 [[package]]
 name = "swap-navigator"
-version = "8.1.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "fe2e0e291e9f71d45eb357973bb69b63656d99004f0f659c8c24e409471c0203"
+checksum = "03a98569ef48362e3841d63ad1c62627e9b9b0351f97656e7769262520705a0a"
 dependencies = [
  "runtime-vocabulary",
 ]
@@ -8086,9 +8116,9 @@ dependencies = [
 
 [[package]]
 name = "table"
-version = "12.1.1"
+version = "20.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "1544294b84418ea8f6c018e122d13afd1cd74758b55bdda6467cb49be236edea"
+checksum = "e7d0dedc8c35836764d78b855813849694f051c5a35b7881c60304d832408b0e"
 dependencies = [
  "runtime-scene",
  "runtime-shared",
@@ -8146,9 +8176,9 @@ checksum = "e50d7d017cf14f5bac0b8d5ccba3c8e886d1c7d90d7f7beeeebe7ab8d3ce937d"
 
 [[package]]
 name = "test-net"
-version = "0.1.0"
+version = "0.2.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "853515dd3dffe4c558b4bcad2337cc3cd909cc2f17a99d1a56f934f433ad9141"
+checksum = "ad08d4c7dcf174e4f8248e6616078e64766185dd09e5c8bad0c46c5e991fe6b0"
 
 [[package]]
 name = "thiserror"
@@ -8988,6 +9018,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "url-opener"
+version = "1.0.0"
+source = "sparse+https://crates.idealyst.io/index/"
+checksum = "72fee0b44a903ce0ae847abf48d73d229d03e698a8c0296fb238188858e88ade"
+dependencies = [
+ "block2",
+ "jni 0.21.1",
+ "ndk-context",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "runtime-shared",
+ "web-glue",
+ "windows",
+]
+
+[[package]]
 name = "urlencoding"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9065,9 +9111,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video"
-version = "9.0.0"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "244f41d7f2c71039608939242fd004707137155af5746ba77a0dd544ea57d902"
+checksum = "be55a75afb6b33138536acebce7e1a7e13a54aee4273b48b6f4ad0a005ce9b4c"
 dependencies = [
  "backend-android-core",
  "backend-android-mobile",
@@ -9336,7 +9382,7 @@ dependencies = [
 
 [[package]]
 name = "web-glue"
-version = "2.6.0"
+version = "2.11.0"
 dependencies = [
  "wasm-bindgen",
 ]
