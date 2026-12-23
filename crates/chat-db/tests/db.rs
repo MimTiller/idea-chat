@@ -226,6 +226,26 @@ async fn the_owner_cannot_leave_but_can_transfer() {
 }
 
 #[tokio::test]
+async fn a_time_out_holds_until_its_end_or_until_it_is_lifted() {
+    let Some(db) = db().await else { return };
+    let ana = account(&db, "ana").await;
+    let bob = account(&db, "bob").await;
+    let (space, _) = db.create_space(&NewSpace { name: "Club".into(), owner: ana }).await.unwrap();
+    let invite = db.create_invite(space.id, ana, None, None).await.unwrap();
+    db.redeem_invite(&invite.code, bob).await.unwrap();
+    assert!(!db.timed_out(space.id, bob).await.unwrap());
+
+    db.set_timeout(space.id, bob, Some(10)).await.unwrap();
+    assert!(db.timed_out(space.id, bob).await.unwrap());
+    db.set_timeout(space.id, bob, None).await.unwrap();
+    assert!(!db.timed_out(space.id, bob).await.unwrap());
+
+    // One that ends at once is over.
+    db.set_timeout(space.id, bob, Some(0)).await.unwrap();
+    assert!(!db.timed_out(space.id, bob).await.unwrap());
+}
+
+#[tokio::test]
 async fn roles_are_created_named_and_deleted_with_their_holders() {
     let Some(db) = db().await else { return };
     let ana = account(&db, "ana").await;
