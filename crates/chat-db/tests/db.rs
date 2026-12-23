@@ -738,4 +738,8 @@ async fn cosmetics_are_set_kept_cleared_and_seen_by_others() {
     let read = db.user_by_handle("ana").await.unwrap().unwrap();
     assert_eq!(read.avatar_decoration, Some("wave_2".into()));
     assert_eq!(read.profile_effect, Some("glow".into()));
+
+    // So does Ana in her own account, which is what a sign-in answers with.
+    let me = db.account(ana).await.unwrap().me.user;
+    assert_eq!(me, read);
 }
