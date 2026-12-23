@@ -34,7 +34,8 @@ pub const NAME_MAX: usize = 64;
 pub const ABOUT_MAX: usize = 300;
 /// The longest custom status line.
 pub const STATUS_MAX: usize = 120;
-/// The longest cosmetic id (an avatar decoration or a profile effect).
+/// The longest cosmetic id (an avatar decoration, a profile effect or a
+/// profile banner).
 pub const COSMETIC_MAX: usize = 40;
 /// The shortest password accepted.
 pub const PASSWORD_MIN: usize = 10;
