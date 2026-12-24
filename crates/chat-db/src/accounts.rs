@@ -102,6 +102,9 @@ struct AccountRow {
     display_name: String,
     avatar: Option<String>,
     bio: String,
+    avatar_decoration: Option<String>,
+    profile_effect: Option<String>,
+    profile_banner: Option<String>,
     status_presence: String,
     status_text: Option<String>,
     email_verified_at: Option<OffsetDateTime>,
@@ -121,8 +124,9 @@ impl AccountRow {
                     display_name: self.display_name,
                     avatar: self.avatar,
                     bio: self.bio,
-                    avatar_decoration: None,
-                    profile_effect: None,
+                    avatar_decoration: self.avatar_decoration,
+                    profile_effect: self.profile_effect,
+                    profile_banner: self.profile_banner,
                 },
                 email: self.email,
                 status: Status { presence: presence_of(&self.status_presence), text: self.status_text },
@@ -131,8 +135,8 @@ impl AccountRow {
     }
 }
 
-const ACCOUNT_COLS: &str = "id, email, password_hash, handle, display_name, avatar, bio, avatar_decoration, profile_effect, status_presence, \
-                            status_text, email_verified_at, auth_epoch";
+const ACCOUNT_COLS: &str = "id, email, password_hash, handle, display_name, avatar, bio, avatar_decoration, profile_effect, profile_banner, \
+                            status_presence, status_text, email_verified_at, auth_epoch";
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct UserRow {
@@ -143,15 +147,25 @@ pub(crate) struct UserRow {
     pub bio: String,
     pub avatar_decoration: Option<String>,
     pub profile_effect: Option<String>,
+    pub profile_banner: Option<String>,
 }
 
 impl From<UserRow> for User {
     fn from(r: UserRow) -> User {
-        User { id: r.id, handle: r.handle, display_name: r.display_name, avatar: r.avatar, bio: r.bio, avatar_decoration: r.avatar_decoration, profile_effect: r.profile_effect }
+        User {
+            id: r.id,
+            handle: r.handle,
+            display_name: r.display_name,
+            avatar: r.avatar,
+            bio: r.bio,
+            avatar_decoration: r.avatar_decoration,
+            profile_effect: r.profile_effect,
+            profile_banner: r.profile_banner,
+        }
     }
 }
 
-pub(crate) const USER_COLS: &str = "id, handle, display_name, avatar, bio, avatar_decoration, profile_effect";
+pub(crate) const USER_COLS: &str = "id, handle, display_name, avatar, bio, avatar_decoration, profile_effect, profile_banner";
 
 #[derive(sqlx::FromRow)]
 struct DeviceRow {
@@ -392,6 +406,18 @@ impl Db {
         .bind(profile_effect.flatten())
         .fetch_one(&self.pool)
         .await?;
+        Ok(row.into())
+    }
+
+    /// Set the banner, a cosmetic id or a picture's address, or remove it with
+    /// `None`.
+    pub async fn set_profile_banner(&self, user: Id, banner: Option<&str>) -> Result<User> {
+        let row: UserRow =
+            sqlx::query_as(&format!("UPDATE users SET profile_banner = $2 WHERE id = $1 RETURNING {USER_COLS}"))
+                .bind(user)
+                .bind(banner)
+                .fetch_one(&self.pool)
+                .await?;
         Ok(row.into())
     }
 

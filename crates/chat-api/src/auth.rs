@@ -356,6 +356,21 @@ pub async fn set_cosmetics(avatar_decoration: Option<String>, profile_effect: Op
     Ok(updated)
 }
 
+/// Wear a profile banner, or take it off with `None`. It has a verb of its own
+/// because a client that sends [`set_cosmetics`] two arguments would be refused
+/// if that took three.
+#[server]
+pub async fn set_profile_banner(profile_banner: Option<String>, user: Auth<Principal>) -> Answer<User> {
+    use chat_model::text;
+
+    use crate::srv::{app, db, invalid, me};
+    let account = me(&user.0).await?;
+    let banner = profile_banner.as_deref().map(text::cosmetic_id).transpose().map_err(invalid("profile_banner"))?;
+    let updated = app().db.set_profile_banner(account.id(), banner.as_deref()).await.map_err(db)?;
+    body::announce_profile(updated.clone()).await;
+    Ok(updated)
+}
+
 /// Change the username.
 #[server(tags(limit = "10/min"))]
 pub async fn set_handle(handle: String, user: Auth<Principal>) -> Answer<User> {
