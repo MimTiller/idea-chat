@@ -1,10 +1,10 @@
-//! Uploads: message attachments, avatars and space icons.
+//! Uploads: message attachments, avatars, banners and space icons.
 //!
 //! ```text
 //! begin_upload(name, size, type) ──▶ Slot { id, put_url }
 //! PUT the bytes to put_url (straight to the bucket)
 //! finish_upload(id, dims) ──▶ Attachment          — then send(…, attachments: [id])
-//!                         or set_avatar(id) / set_space_icon(space, id)
+//!                         or set_avatar(id) / set_banner_picture(id) / set_space_icon(space, id)
 //! ```
 //!
 //! Files are fetched at `Attachment::url` (`/f/<key>`, relative to the
@@ -25,6 +25,7 @@ use crate::{Answer, Principal};
 pub enum Purpose {
     Message,
     Avatar,
+    Banner,
     Icon,
     Emoji,
     Sticker,
@@ -56,6 +57,7 @@ pub async fn begin_upload(name: String, size: u64, content_type: String, purpose
     let (limit, kind) = match purpose {
         Purpose::Message => (MAX_UPLOAD, "message"),
         Purpose::Avatar => (MAX_IMAGE, "avatar"),
+        Purpose::Banner => (MAX_IMAGE, "banner"),
         Purpose::Icon => (MAX_IMAGE, "icon"),
         Purpose::Emoji => (chat_model::expressions::EMOJI_MAX_BYTES as u64, "emoji"),
         Purpose::Sticker => (chat_model::expressions::STICKER_MAX_BYTES as u64, "sticker"),
@@ -124,6 +126,23 @@ pub async fn set_avatar(upload: Option<Id>, user: Auth<Principal>) -> Answer<Use
         None => None,
     };
     let updated = a.db.update_profile(account.id(), None, None, Some(url.as_deref())).await.map_err(db)?;
+    let topics = crate::srv::seen_by(account.id()).await;
+    a.bus.publish(topics, chat_model::live::Event::UserUpdated { user: updated.clone() }).await;
+    Ok(updated)
+}
+
+/// Use a finished image upload as the caller's profile banner, in place of one
+/// that the app draws. [`crate::auth::set_profile_banner`] takes it off.
+#[server]
+pub async fn set_banner_picture(upload: Id, user: Auth<Principal>) -> Answer<User> {
+    use crate::srv::{app, db, invalid, me};
+    let account = me(&user.0).await?;
+    let a = app();
+    let u = a.db.upload(upload, account.id()).await.map_err(db)?;
+    if !u.uploaded || !u.content_type.starts_with("image/") {
+        return Err(invalid("upload")("Upload an image first.".into()));
+    }
+    let updated = a.db.set_profile_banner(account.id(), Some(&chat_db::file_url(&u.object_key))).await.map_err(db)?;
     let topics = crate::srv::seen_by(account.id()).await;
     a.bus.publish(topics, chat_model::live::Event::UserUpdated { user: updated.clone() }).await;
     Ok(updated)

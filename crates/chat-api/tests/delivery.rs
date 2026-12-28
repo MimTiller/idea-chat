@@ -37,6 +37,7 @@ fn user(n: u128, name: &str) -> User {
         bio: String::new(),
         avatar_decoration: None,
         profile_effect: None,
+        profile_banner: None,
     }
 }
 

@@ -37,6 +37,11 @@ pub struct User {
     /// The id of a cosmetic the app draws; `None` is none.
     #[serde(default)]
     pub profile_effect: Option<String>,
+    /// The id of a cosmetic the app draws, or the address of an uploaded
+    /// picture like `avatar`; `None` is none. An address has a `/` in it, an
+    /// id never.
+    #[serde(default)]
+    pub profile_banner: Option<String>,
 }
 
 impl User {
@@ -581,6 +586,7 @@ mod tests {
         .unwrap();
         assert_eq!(u.avatar_decoration, None);
         assert_eq!(u.profile_effect, None);
+        assert_eq!(u.profile_banner, None);
     }
 
     #[test]
@@ -593,6 +599,7 @@ mod tests {
             bio: String::new(),
             avatar_decoration: Some("sparkle".into()),
             profile_effect: Some("glow".into()),
+            profile_banner: Some("dusk".into()),
         };
         let back: User = serde_json::from_str(&serde_json::to_string(&u).unwrap()).unwrap();
         assert_eq!(back, u);

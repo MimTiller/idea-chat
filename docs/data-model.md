@@ -357,6 +357,7 @@ CREATE TABLE users (
     bio               text NOT NULL DEFAULT '',
     avatar_decoration text,
     profile_effect    text,
+    profile_banner    text,
     status_presence   text NOT NULL DEFAULT 'online'
                       CHECK (status_presence IN ('online', 'idle', 'busy', 'offline')),
     status_text       text,
@@ -367,14 +368,19 @@ CREATE TABLE users (
 CREATE UNIQUE INDEX users_email ON users (lower(email));
 CREATE UNIQUE INDEX users_handle ON users (lower(handle));
 
-`avatar_decoration` and `profile_effect` hold cosmetic ids the app draws on a
-person's avatar and profile card; `NULL` means none. `set_cosmetics(
-avatar_decoration, profile_effect)` writes them: per argument, `None` keeps the
-field as stored, `""` clears it, and anything else sets the id — 1 to 40
+`avatar_decoration`, `profile_effect` and `profile_banner` hold cosmetic ids the
+app draws on a person's avatar and profile card; `NULL` means none. In place of an
+id `profile_banner` can hold the address of an uploaded picture, as `avatar` does.
+`set_cosmetics(avatar_decoration, profile_effect)` writes them: per argument, `None`
+keeps the field as stored, `""` clears it, and anything else sets the id — 1 to 40
 characters of `a-z`, `0-9`, `-` and `_` (`text::cosmetic_id`), refused otherwise.
-The verb returns the updated `User` and announces the profile, so everyone who
-can see the person sees it. Tests: `cosmetics_verbs.rs` (the argument decision)
-and `cosmetics_are_set_kept_cleared_and_seen_by_others` (`chat-db/tests/db.rs`).
+`set_profile_banner(profile_banner)` writes the banner: an id sets it, `None`
+clears it. `set_banner_picture(upload)` sets a finished image upload of the
+caller's. Each verb returns the updated `User` and announces the profile, so
+everyone who can see the person sees it. Tests: `cosmetics_verbs.rs` (the
+argument decision), `cosmetics_are_set_kept_cleared_and_seen_by_others` and
+`a_banner_goes_on_and_comes_off_beside_the_other_cosmetics`
+(`chat-db/tests/db.rs`).
 
 CREATE TABLE email_codes (
     user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -587,7 +593,7 @@ CREATE TABLE attachments (
     id           uuid PRIMARY KEY,
     uploader_id  uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     message_id   uuid REFERENCES messages (id) ON DELETE CASCADE,
-    purpose      text NOT NULL DEFAULT 'message' CHECK (purpose IN ('message', 'avatar', 'icon', 'emoji', 'sticker')),  -- emoji, sticker: 0008
+    purpose      text NOT NULL DEFAULT 'message' CHECK (purpose IN ('message', 'avatar', 'banner', 'icon', 'emoji', 'sticker')),  -- emoji, sticker: 0008; banner: 0014
     object_key   text NOT NULL UNIQUE,
     name         text NOT NULL,
     size         bigint NOT NULL,

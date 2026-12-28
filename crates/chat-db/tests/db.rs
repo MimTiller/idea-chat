@@ -226,6 +226,26 @@ async fn the_owner_cannot_leave_but_can_transfer() {
 }
 
 #[tokio::test]
+async fn a_time_out_holds_until_its_end_or_until_it_is_lifted() {
+    let Some(db) = db().await else { return };
+    let ana = account(&db, "ana").await;
+    let bob = account(&db, "bob").await;
+    let (space, _) = db.create_space(&NewSpace { name: "Club".into(), owner: ana }).await.unwrap();
+    let invite = db.create_invite(space.id, ana, None, None).await.unwrap();
+    db.redeem_invite(&invite.code, bob).await.unwrap();
+    assert!(!db.timed_out(space.id, bob).await.unwrap());
+
+    db.set_timeout(space.id, bob, Some(10)).await.unwrap();
+    assert!(db.timed_out(space.id, bob).await.unwrap());
+    db.set_timeout(space.id, bob, None).await.unwrap();
+    assert!(!db.timed_out(space.id, bob).await.unwrap());
+
+    // One that ends at once is over.
+    db.set_timeout(space.id, bob, Some(0)).await.unwrap();
+    assert!(!db.timed_out(space.id, bob).await.unwrap());
+}
+
+#[tokio::test]
 async fn roles_are_created_named_and_deleted_with_their_holders() {
     let Some(db) = db().await else { return };
     let ana = account(&db, "ana").await;
@@ -708,6 +728,7 @@ async fn a_new_user_reads_back_with_no_cosmetics() {
     let u = db.user(ana).await.unwrap();
     assert_eq!(u.avatar_decoration, None);
     assert_eq!(u.profile_effect, None);
+    assert_eq!(u.profile_banner, None);
 }
 
 #[tokio::test]
@@ -738,4 +759,35 @@ async fn cosmetics_are_set_kept_cleared_and_seen_by_others() {
     let read = db.user_by_handle("ana").await.unwrap().unwrap();
     assert_eq!(read.avatar_decoration, Some("wave_2".into()));
     assert_eq!(read.profile_effect, Some("glow".into()));
+
+    // So does Ana in her own account, which is what a sign-in answers with.
+    let me = db.account(ana).await.unwrap().me.user;
+    assert_eq!(me, read);
+}
+
+#[tokio::test]
+async fn a_banner_goes_on_and_comes_off_beside_the_other_cosmetics() {
+    let Some(db) = db().await else { return };
+    let ana = account(&db, "ana").await;
+    db.set_cosmetics(ana, Some(Some("sparkle")), Some(Some("glow"))).await.unwrap();
+
+    let u = db.set_profile_banner(ana, Some("dusk")).await.unwrap();
+    assert_eq!(u.profile_banner, Some("dusk".into()));
+    assert_eq!((u.avatar_decoration, u.profile_effect), (Some("sparkle".into()), Some("glow".into())));
+
+    // The other cosmetics leave it alone; others and Ana herself see it.
+    db.set_cosmetics(ana, Some(None), None).await.unwrap();
+    assert_eq!(db.user_by_handle("ana").await.unwrap().unwrap().profile_banner, Some("dusk".into()));
+    assert_eq!(db.account(ana).await.unwrap().me.user.profile_banner, Some("dusk".into()));
+
+    // A picture of her own takes its place, by the address it is served at.
+    let picture = db.create_upload(ana, "banner", "sea.gif", 4096, "image/gif").await.unwrap();
+    db.confirm_upload(picture.id, 4096, Some((600, 240))).await.unwrap();
+    let address = chat_db::file_url(&picture.object_key);
+    let u = db.set_profile_banner(ana, Some(&address)).await.unwrap();
+    assert_eq!(u.profile_banner, Some(address));
+
+    let u = db.set_profile_banner(ana, None).await.unwrap();
+    assert_eq!(u.profile_banner, None);
+    assert_eq!(u.profile_effect, Some("glow".into()));
 }

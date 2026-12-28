@@ -111,12 +111,12 @@ client                                   server
 begin_upload(name, size, type) ──▶ Slot { id, put_url }
 PUT the bytes to put_url                                  straight to the bucket
 finish_upload(id, dims) ──▶ Attachment                    then send(…, attachments: [id])
-                        or set_avatar(id) / set_space_icon(space, id)
+                        or set_avatar(id) / set_banner_picture(id) / set_space_icon(space, id)
 ```
 
 Files are fetched at `/f/<key>`, which redirects to a short-lived signed URL. The key is
 random and is the file's capability, since an image fetch cannot send credentials.
-Purposes are message, avatar, icon, emoji and sticker; there is an upload sweep for
+Purposes are message, avatar, banner, icon, emoji and sticker; there is an upload sweep for
 unfinished slots.
 
 ## Calls
