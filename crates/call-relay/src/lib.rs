@@ -19,12 +19,12 @@
 //! whoever is connected the moment they arrive. Without, anyone may connect to
 //! any room — for a demo on a trusted network.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use call_auth::{Gate, Grant, Outcome};
-use call_proto::relay::{tag, Connect, FromRelay, KeyRequest, LossReport, ToRelay};
+use call_proto::relay::{tag, Again, Connect, FromRelay, KeyRequest, LossReport, ToRelay};
 use datagram::{Event, Link, Listener, Request};
 
 /// Checking grants: the issuer's secret, and the longest grant to accept —
@@ -97,6 +97,63 @@ struct State {
     /// that came to over the last second, by sender.
     arrivals: call_rate::LossMeter,
     uplink: HashMap<u32, f64>,
+    /// The last [`KEEP_MS`] of each video track, as forwarded, for whoever
+    /// lost a piece on the way down ([`Again`]).
+    kept: HashMap<(u32, u8), VecDeque<Kept>>,
+}
+
+/// A video datagram as it went out: when, its frame and index, its bytes.
+struct Kept {
+    at: u64,
+    frame: u32,
+    index: u16,
+    bytes: Arc<[u8]>,
+}
+
+/// How long video is kept. A piece asked for later than this would come after
+/// the receiver has given up on it.
+const KEEP_MS: u64 = 1_000;
+/// And at most this many datagrams a track (a second at 28 Mb/s).
+const KEEP_MAX: usize = 3_000;
+
+impl State {
+    fn keep(&mut self, id: u32, now: u64, out: &[u8], bytes: &[u8]) {
+        let Some((track, frame, index, _)) = call_proto::video::piece_of(bytes) else { return };
+        let kept = self.kept.entry((id, track)).or_default();
+        kept.push_back(Kept { at: now, frame, index, bytes: out.into() });
+        while kept.front().is_some_and(|k| kept.len() > KEEP_MAX || now.saturating_sub(k.at) > KEEP_MS) {
+            kept.pop_front();
+        }
+    }
+
+    /// What of `asked` is still here, and the rest, for the sender — neither
+    /// for someone in another room.
+    fn again(&self, id: u32, asked: &Again) -> (Vec<Arc<[u8]>>, Option<Again>) {
+        let room = |id: &u32| self.peers.get(id).map(|p| p.room.as_str());
+        if asked.target == id || room(&id).is_none() || room(&id) != room(&asked.target) {
+            return (Vec::new(), None);
+        }
+        let empty = VecDeque::new();
+        let kept = self.kept.get(&(asked.target, asked.track)).unwrap_or(&empty);
+        let (mut found, mut rest) = (Vec::new(), Vec::new());
+        for (frame, pieces) in &asked.frames {
+            let here: Vec<&Kept> = kept.iter().filter(|k| k.frame == *frame).collect();
+            if pieces.is_empty() {
+                if here.is_empty() { rest.push((*frame, Vec::new())) }
+                found.extend(here.iter().take(call_proto::relay::AGAIN_MAX).map(|k| k.bytes.clone()));
+                continue;
+            }
+            let mut gone = Vec::new();
+            for p in pieces {
+                match here.iter().find(|k| k.index == *p) {
+                    Some(k) => found.push(k.bytes.clone()),
+                    None => gone.push(*p),
+                }
+            }
+            if !gone.is_empty() { rest.push((*frame, gone)) }
+        }
+        (found, (!rest.is_empty()).then(|| Again { frames: rest, ..asked.clone() }))
+    }
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -393,6 +450,7 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
                         let video = call_proto::video::layer_of(&bytes);
                         let room = st.peers[&id].room.clone();
                         let (throttle, loss, loss_to, cap) = (st.throttle, st.loss, st.loss_to, st.cap_bps);
+                        st.keep(id, now_ms(), &out, &bytes);
                         let mut targets = Vec::new();
                         for (&other, p) in st.peers.iter_mut() {
                             if other == id || p.room != room {
@@ -446,6 +504,20 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
                 ToRelay::Ping(n) => {
                     let _ = link.control(&FromRelay::Pong(n).to_text()).await;
                 }
+                ToRelay::Say(text) if text.starts_with("again #") => {
+                    let Some(asked) = Again::parse(&text) else { continue };
+                    let (found, rest, sender) = {
+                        let st = state.lock().unwrap();
+                        let (found, rest) = st.again(id, &asked);
+                        (found, rest, st.peers.get(&asked.target).map(|p| p.link.clone()))
+                    };
+                    for bytes in found {
+                        let _ = link.send(&bytes).await;
+                    }
+                    if let (Some(rest), Some(sender)) = (rest, sender) {
+                        let _ = sender.control(&FromRelay::Said { from: id, text: rest.to_text() }.to_text()).await;
+                    }
+                }
                 ToRelay::Say(text) => {
                     if !judge(&state, id, &link, &text).await {
                         continue;
@@ -466,6 +538,7 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
         let room = st.peers.get(&id).map(|p| p.room.clone()).unwrap_or_default();
         st.peers.remove(&id);
         st.arrivals.left(id);
+        st.kept.retain(|&(sender, _), _| sender != id);
         st.uplink.remove(&id);
         (room, others)
     };

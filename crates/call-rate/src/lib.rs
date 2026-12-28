@@ -285,7 +285,7 @@ pub struct LossMeter {
 #[derive(Debug, Default)]
 struct Pieces {
     /// Frame → (pieces it has, pieces arrived).
-    frames: std::collections::BTreeMap<u32, (u8, u8)>,
+    frames: std::collections::BTreeMap<u32, (u16, u16)>,
     newest: Option<u32>,
     expected: u32,
     got: u32,
@@ -331,7 +331,7 @@ impl LossMeter {
 
     /// A piece of video frame `frame`, which has `count` pieces, arrived from
     /// `from` on `track`.
-    pub fn observe_video(&mut self, from: u32, track: u8, frame: u32, count: u8) {
+    pub fn observe_video(&mut self, from: u32, track: u8, frame: u32, count: u16) {
         let v = self.video.entry((from, track)).or_default();
         if v.newest.is_some_and(|n| n.wrapping_sub(frame) < u32::MAX / 2 && n.wrapping_sub(frame) >= SETTLE_FRAMES) {
             return; // too late to count
