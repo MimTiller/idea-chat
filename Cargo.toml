@@ -80,27 +80,27 @@ chat-db     = { path = "crates/chat-db" }
 chat-api    = { path = "crates/chat-api" }
 
 # Framework, from the idealyst registry (crates.idealyst.io).
-idealyst           = { version = "19.0.0", registry = "idealyst" }
-runtime-core       = { version = "16.0.0", registry = "idealyst" }
-runtime-vocabulary = { version = "17.0.0", registry = "idealyst" }
+idealyst           = { version = "20.0.0", registry = "idealyst" }
+runtime-core       = { version = "17.0.0", registry = "idealyst" }
+runtime-vocabulary = { version = "18.0.0", registry = "idealyst" }
 runtime-scene      = { version = "3.2.0", registry = "idealyst" }
-idea-ui            = { version = "32.0.0", registry = "idealyst" }
-idea-ui-nav        = { version = "29.0.0", registry = "idealyst" }
-icons-lucide       = { version = "16.0.0", registry = "idealyst" }
-microphone         = { version = "18.0.0", registry = "idealyst" }
-server             = { version = "17.0.0", registry = "idealyst" }
-server-kit         = { version = "17.0.0", registry = "idealyst" }
-cache              = { version = "17.0.0", registry = "idealyst" }
+idea-ui            = { version = "33.0.0", registry = "idealyst" }
+idea-ui-nav        = { version = "30.0.0", registry = "idealyst" }
+icons-lucide       = { version = "17.0.0", registry = "idealyst" }
+microphone         = { version = "19.0.0", registry = "idealyst" }
+server             = { version = "18.0.0", registry = "idealyst" }
+server-kit         = { version = "18.0.0", registry = "idealyst" }
+cache              = { version = "18.0.0", registry = "idealyst" }
 credentials        = { version = "1.5.3", registry = "idealyst" }
-net                = { version = "2.2.0", registry = "idealyst" }
-storage            = { version = "16.0.0", registry = "idealyst" }
-email              = { version = "17.0.0", registry = "idealyst", default-features = false }
-pubsub             = { version = "17.0.0", registry = "idealyst", default-features = false }
-swap-navigator     = { version = "16.0.0", registry = "idealyst" }
-deep-link          = { version = "17.0.0", registry = "idealyst" }
-file-picker        = { version = "17.0.0", registry = "idealyst" }
-clipboard          = { version = "16.0.0", registry = "idealyst" }
-idea-ui-mail       = { version = "16.0.0", registry = "idealyst" }
+net                = { version = "2.4.0", registry = "idealyst" }
+storage            = { version = "17.0.0", registry = "idealyst" }
+email              = { version = "18.0.0", registry = "idealyst", default-features = false }
+pubsub             = { version = "18.0.0", registry = "idealyst", default-features = false }
+swap-navigator     = { version = "17.0.0", registry = "idealyst" }
+deep-link          = { version = "18.0.0", registry = "idealyst" }
+file-picker        = { version = "18.0.0", registry = "idealyst" }
+clipboard          = { version = "17.0.0", registry = "idealyst" }
+idea-ui-mail       = { version = "17.0.0", registry = "idealyst" }
 # denoise is not yet published to the registry, so it comes from the public
 # idealyst-native repo, pinned to a commit (no sibling checkout needed, so the
 # crates here also build as git dependencies of other apps). Its own deps
