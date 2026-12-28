@@ -92,12 +92,18 @@ impl ScreenQuality {
 /// The least time between bitrate changes on one track. A change reconfigures
 /// the encoder, which costs a keyframe.
 const RATE_GAP_MS: f64 = 2_000.0;
-/// Datagrams waiting for the video send task: a keyframe or two. Separate
-/// from audio's queue, so a keyframe's burst never delays voice.
-pub const SEND_QUEUE: usize = 96;
+/// Datagrams waiting for the video send task: two of the biggest frames
+/// there can be. A frame goes in whole or is lost, and a keyframe of a
+/// screen full of text is 150 to 300 kB: with room for less than that, every
+/// one was dropped and someone joining a share saw nothing. Separate from
+/// audio's queue, so a keyframe's burst never delays voice.
+pub const SEND_QUEUE: usize = 2 * frames::MAX_FRAGMENTS + 64;
 /// The fewest milliseconds between keyframes made on request — everyone who
 /// lost the same frame asks at once.
 const KEY_GAP_MS: f64 = 300.0;
+/// The same for a screen share, whose keyframe is still on its way that soon
+/// after.
+const SCREEN_KEY_GAP_MS: f64 = 1_000.0;
 /// How often a stuck receiver repeats its request, in case the request or the
 /// keyframe was lost too.
 const ASK_GAP_MS: f64 = 500.0;
@@ -128,7 +134,7 @@ web_glue::import! {
            const wake = G.get(w); \
            const v = document.createElement('video'); v.muted = true; v.setAttribute('playsinline', ''); \
            v.srcObject = new MediaStream([track]); const p = v.play(); if (p) p.catch(() => {}); \
-           const st = { q: [], key: true, done: false, failed: false, ended: false, w: 0, h: 0, lastKey: 0, v, cap: null, bitrate, svc: false }; \
+           const st = { q: [], key: true, done: false, failed: false, ended: false, w: 0, h: 0, lastKey: 0, v, cap: null, bitrate, svc: false, scale: 1 }; \
            VideoEncoder.isConfigSupported({ codec: 'vp8', width: 640, height: 480, bitrate, framerate: fps, scalabilityMode: 'L1T3' }) \
              .then((r) => { if (r.supported && !st.done) { st.svc = true; st.w = 0; } }, () => {}); \
            track.addEventListener('ended', () => { st.ended = true; }); \
@@ -147,7 +153,8 @@ web_glue::import! {
              const vw = v.videoWidth, vh = v.videoHeight; \
              if (st.done || !vw || !vh || st.enc.state === 'closed') return; \
              if (vw !== st.w || vh !== st.h) { \
-               const cfg = { codec: 'vp8', width: vw, height: vh, bitrate: st.bitrate, framerate: fps, latencyMode: 'realtime' }; \
+               const even = (n) => Math.max(2, Math.round(n * st.scale / 2) * 2); \
+               const cfg = { codec: 'vp8', width: even(vw), height: even(vh), bitrate: st.bitrate, framerate: fps, latencyMode: 'realtime' }; \
                if (st.svc) cfg.scalabilityMode = 'L1T3'; \
                st.enc.configure(cfg); \
                st.w = vw; st.h = vh; st.key = true; } \
@@ -166,6 +173,10 @@ web_glue::import! {
     fn js_enc_take(s: u32, out: usize) -> u32 =
         "(s, o) => { const [b, k] = G.get(s).q.shift(); G.u8().set(b, o >>> 0); return k ? 1 : 0; }";
     fn js_enc_key(s: u32) = "(s) => { G.get(s).key = true; }";
+    // Encode at three quarters of the size from the next frame on, which is a
+    // keyframe. Down to a third; 0 when it is there already.
+    fn js_enc_shrink(s: u32) -> u32 =
+        "(s) => { const t = G.get(s); if (t.scale < 0.45) return 0; t.scale *= 0.75; t.w = 0; return 1; }";
     // A new bitrate: the timer reconfigures at the next frame, as for a new
     // size, and that frame is a keyframe.
     fn js_enc_rate(s: u32, b: u32) = "(s, b) => { const t = G.get(s); if (t.bitrate !== b) { t.bitrate = b; t.w = 0; } }";
@@ -193,7 +204,7 @@ web_glue::import! {
     fn js_stream_has_audio(s: u32) -> u32 = "(s) => G.get(s).getAudioTracks().length ? 1 : 0";
     fn js_stream_stop(s: u32) = "(s) => G.get(s).getTracks().forEach((t) => t.stop())";
     // What is being encoded, as width << 16 | height.
-    fn js_enc_size(s: u32) -> u32 = "(s) => { const t = G.get(s); return (((t.w & 0xffff) << 16) | (t.h & 0xffff)) >>> 0; }";
+    fn js_enc_size(s: u32) -> u32 = "(s) => { const t = G.get(s); const n = (v) => Math.round(v * t.scale / 2) * 2; return (((n(t.w) & 0xffff) << 16) | (n(t.h) & 0xffff)) >>> 0; }";
     fn js_enc_close(s: u32) =
         "(s) => { const t = G.get(s); t.done = true; clearInterval(t.timer); \
            try { if (t.enc.state !== 'closed') t.enc.close(); } catch (_) {} \
@@ -296,6 +307,10 @@ struct Sender {
     bitrate: Cell<u32>,
     /// When the bitrate last changed.
     rated: Cell<f64>,
+    /// The least time between keyframes made on request, ms.
+    key_gap: f64,
+    /// A frame was lost here, so nobody can use another before a keyframe.
+    broken: Cell<bool>,
 }
 
 impl Drop for Sender {
@@ -336,7 +351,7 @@ impl Sender {
 
     fn key(&self) {
         let now = now_ms();
-        if now - self.last_key.get() >= KEY_GAP_MS {
+        if now - self.last_key.get() >= self.key_gap {
             self.last_key.set(now);
             // SAFETY: a live handle.
             unsafe { js_enc_key(self.enc.raw()) };
@@ -611,6 +626,8 @@ impl Video {
                 max,
                 bitrate: Cell::new(bitrate),
                 rated: Cell::new(now_ms()),
+                key_gap: if track == TRACK_SCREEN { SCREEN_KEY_GAP_MS } else { KEY_GAP_MS },
+                broken: Cell::new(false),
             },
         );
         Ok(())
@@ -795,6 +812,15 @@ fn drain(shared: &Weak<Shared>, enc: u32, track: u8) {
 }
 
 fn send_frame(shared: &Shared, track: u8, key: bool, layer: u8, capture: u32, data: &[u8]) {
+    // After a lost frame, deltas only fill the queue the keyframe has to fit
+    // in: on a busy screen it never would.
+    if let Some(sender) = shared.senders.borrow().get(&track) {
+        if sender.broken.get() && !key {
+            sender.key();
+            return;
+        }
+        sender.broken.set(false);
+    }
     let Some((frame, deps)) = shared.senders.borrow().get(&track).map(|s| {
         let n = s.frame.get();
         s.frame.set(n.wrapping_add(1));
@@ -803,7 +829,20 @@ fn send_frame(shared: &Shared, track: u8, key: bool, layer: u8, capture: u32, da
         return;
     };
     let mut stats = shared.stats.borrow_mut();
-    let whole = frames::fragment_layered(track, frame, capture, deps, data, shared.payload).is_some_and(|pieces| {
+    let pieces = frames::fragment_layered(track, frame, capture, deps, data, shared.payload);
+    if pieces.is_none() {
+        // More pieces than a frame can have. Asking again gets another as
+        // big, so ask for a smaller picture.
+        if let Some(sender) = shared.senders.borrow().get(&track) {
+            // SAFETY: a live handle.
+            if unsafe { js_enc_shrink(sender.enc.raw()) } == 1 {
+                sender.broken.set(true);
+                log(&format!("[call-video] a {} kB frame is too big to send: encoding smaller", data.len() / 1000));
+                return;
+            }
+        }
+    }
+    let whole = pieces.is_some_and(|pieces| {
         let mut queue = shared.queue.clone();
         let count = pieces.len() as u64;
         let all = pieces.into_iter().all(|p| queue.try_send(p).is_ok());
@@ -821,6 +860,7 @@ fn send_frame(shared: &Shared, track: u8, key: bool, layer: u8, capture: u32, da
         stats.frames_dropped += 1;
         drop(stats);
         if let Some(sender) = shared.senders.borrow().get(&track) {
+            sender.broken.set(true);
             sender.key();
         }
     }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use call_proto::video::Fragment;
 
 /// Video datagrams the send queue holds (the web arm's figure, kept so the session sizes its queue the same).
-pub const SEND_QUEUE: usize = 96;
+pub const SEND_QUEUE: usize = 2 * call_proto::video::MAX_FRAGMENTS + 64;
 /// The longest a decoded frame is held for lip sync, in ms.
 pub const MAX_HOLD_MS: f64 = 600.0;
 
