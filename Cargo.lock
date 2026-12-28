@@ -2316,12 +2316,18 @@ dependencies = [
  "futures",
  "http 1.5.0",
  "jitter",
+ "js-sys",
  "rcgen",
  "rustls-pki-types",
  "sha2 0.10.9",
  "tokio",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "web-transport",
  "web-transport-quinn",
+ "web-transport-wasm",
 ]
 
 [[package]]

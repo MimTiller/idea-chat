@@ -111,6 +111,9 @@ impl Roster {
 /// How often we ask the relay for a round trip.
 const PING_MS: i32 = 2_000;
 
+/// How long to wait before asking for a new grant again.
+const RENEW_RETRY_MS: i32 = 10_000;
+
 /// How often our own voice detection is read for the room.
 const ACTIVITY_MS: i32 = 50;
 /// How long we must be quiet before the room is told: a word's gaps would
@@ -752,7 +755,8 @@ fn spawn_receive(
                                     let mut r = roster.borrow_mut();
                                     if on { r.speaking.insert(from) } else { r.speaking.remove(&from) };
                                 }
-                                None => {}
+                                // Video hears that one itself.
+                                Some(Announce::Decodes(_)) | None => {}
                             }
                         }
                         FromRelay::Expires { secs } if secs > 0 => {
@@ -783,15 +787,32 @@ fn schedule_renewal(link: &Link, renew: Renew, secs: u64, generation: &Rc<Cell<u
         if generation.get() != mine {
             return;
         }
-        let fetched = match renew {
-            Renew::With(fetch) => fetch().await,
-            Renew::Url(url) => fetch_url(&url).await,
-        };
-        match fetched.map(|g| g.trim().to_string()).and_then(|g| if g.is_empty() { Err("an empty answer".into()) } else { Ok(g) }) {
-            Ok(grant) => {
-                let _ = link.control(&ToRelay::Renew(grant).to_text()).await;
+        // One answer lost must not end the call: the grant has as long again to
+        // run, so ask until it is nearly out. A plain refusal is asked again
+        // too — it costs little, and a server restarting refuses everybody.
+        let last = call_audio::now_ms() + (secs * 1000 / 2) as f64 - RENEW_RETRY_MS as f64;
+        loop {
+            let fetched = match &renew {
+                Renew::With(fetch) => fetch().await,
+                Renew::Url(url) => fetch_url(url).await,
+            };
+            let why = match fetched.map(|g| g.trim().to_string()) {
+                Ok(grant) if !grant.is_empty() => {
+                    let _ = link.control(&ToRelay::Renew(grant).to_text()).await;
+                    return;
+                }
+                Ok(_) => "an empty answer".to_string(),
+                Err(e) => e,
+            };
+            if call_audio::now_ms() >= last {
+                on_control(FromRelay::Refused(format!("could not fetch a new grant: {why}")).to_text());
+                return;
             }
-            Err(e) => on_control(FromRelay::Refused(format!("could not fetch a new grant: {e}")).to_text()),
+            log(&format!("[call-session] could not fetch a new grant, trying again: {why}"));
+            sleep(RENEW_RETRY_MS).await;
+            if generation.get() != mine {
+                return;
+            }
         }
     });
 }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use call_proto::video::Fragment;
 
 /// Video datagrams the send queue holds (the web arm's figure, kept so the session sizes its queue the same).
-pub const SEND_QUEUE: usize = 2 * call_proto::video::MAX_FRAGMENTS + 64;
+pub const SEND_QUEUE: usize = call_proto::video::MAX_KEY_FRAGMENTS + 64;
 /// The longest a decoded frame is held for lip sync, in ms.
 pub const MAX_HOLD_MS: f64 = 600.0;
 
@@ -20,6 +20,8 @@ pub struct VideoStats {
     pub keys_sent: u64,
     pub frames_dropped: u64,
     pub datagrams_sent: u64,
+    pub screen_codec: u8,
+    pub screen_hardware: bool,
     pub frames_shown: u64,
     pub keys_asked: u64,
     pub sync_hold_ms: f64,
@@ -67,6 +69,7 @@ impl Video {
     }
     pub fn set_screen_quality(&self, _quality: ScreenQuality) {}
     pub fn set_screen_options(&self, _height: u32, _fps: u32) {}
+    pub fn set_screen_smooth(&self, _smooth: bool) {}
     pub fn bitrate_range(&self) -> (u32, u32) {
         (0, 0)
     }

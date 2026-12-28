@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use call_auth::{Action, Grant, Revocation, Send};
-use call_proto::relay::{untag, Connect, FromRelay, LossReport};
+use call_proto::relay::{untag, Again, Connect, FromRelay, LossReport};
 use call_proto::{audio, video, TRACK_MAIN};
 use call_relay::{now_ms, Auth, Config};
 use datagram::{Event, Identity, Link, Listener};
@@ -236,6 +236,30 @@ async fn a_throttling_relay_holds_back_layers_from_a_losing_download() {
     assert!(!gets_through(&alice, &bob, &layer(2)).await, "the top layer is held back");
     assert!(gets_through(&alice, &bob, &layer(0)).await, "the base layer is not");
     assert!(gets_through(&alice, &bob, &voice()).await, "nor is voice");
+}
+
+#[tokio::test]
+async fn lost_video_is_sent_again_by_the_relay_and_only_what_it_never_had_is_the_senders() {
+    let r = relay(Duration::from_secs(5)).await;
+    let alice = r.join("porch", Some(grant("porch", "alice", Send::ALL, 60_000))).await.unwrap();
+    let Some(FromRelay::You(alice_id)) = control(&alice, |m| matches!(m, FromRelay::You(_))).await else {
+        panic!("alice was not numbered");
+    };
+    let bob = r.join("porch", Some(grant("porch", "bob", Send::ALL, 60_000))).await.unwrap();
+    let eve = r.join("attic", Some(grant("attic", "eve", Send::ALL, 60_000))).await.unwrap();
+    let pieces = video::fragment(call_proto::TRACK_SCREEN, 7, 0, true, &[9; 2500], 1000).unwrap();
+    assert!(gets_through(&alice, &bob, &pieces[0]).await);
+    while hears(&bob, 150).await {}
+
+    let ask = |frames| Again { target: alice_id, track: call_proto::TRACK_SCREEN, frames }.to_text();
+    bob.control(&ask(vec![(7, vec![0, 2])])).await.unwrap();
+    assert!(hears(&bob, 1000).await, "piece 0 went through the relay: it has it");
+    let asked = control(&alice, |m| matches!(m, FromRelay::Said { .. })).await;
+    let Some(FromRelay::Said { text, .. }) = asked else { panic!("{asked:?}") };
+    assert_eq!(Again::parse(&text).unwrap().frames, vec![(7, vec![2])], "piece 2 never came to the relay");
+
+    eve.control(&ask(vec![(7, vec![0])])).await.unwrap();
+    assert!(!hears(&eve, 300).await, "nothing for somebody in another room");
 }
 
 #[tokio::test]

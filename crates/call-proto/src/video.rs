@@ -46,10 +46,24 @@ pub const LAYERS: u8 = 3;
 /// The piece count is one byte. At ~1.2 kB a piece that is 300 kB, several
 /// times what a keyframe at this app's bitrate comes to.
 pub const MAX_FRAGMENTS: usize = 255;
+/// The most for a keyframe, when everyone in the room reads the high bits: a
+/// keyframe has no use for `back`, so there that byte carries bits 8-11 of
+/// the index (high half) and of the count (low half).
+pub const MAX_KEY_FRAGMENTS: usize = 1023;
+/// Which codec a frame is in: bits 3-4 of `flags`. 0 is VP8, which is all a
+/// receiver that does not look at them can show; see
+/// [`crate::relay::Announce::Decodes`].
+const CODEC_SHIFT: u8 = 3;
+const CODEC_MASK: u8 = 0b1_1000;
+pub const CODEC_VP8: u8 = 0;
+pub const CODEC_H264: u8 = 1;
+pub const CODEC_AV1: u8 = 2;
+pub const CODEC_VP9: u8 = 3;
 /// How many complete frames may wait behind a missing one before it is
-/// written off. Three: datagrams reorder by a packet or two, not by a frame
-/// interval, so anything later than this is lost rather than late.
-const GAP_FRAMES: usize = 3;
+/// written off. Half a second at 30 fps: what was lost is asked for again
+/// ([`Assembler::missing`]) and takes a round trip or two to come, which is
+/// still far less than a keyframe costs.
+const GAP_FRAMES: usize = 15;
 /// How far behind the newest frame an incomplete one may sit before it is
 /// dropped, so a lost piece does not keep its frame's other pieces forever.
 const STALE_FRAMES: u32 = 30;
@@ -95,13 +109,31 @@ pub fn fragment_layered(
     data: &[u8],
     payload: usize,
 ) -> Option<Vec<Vec<u8>>> {
+    fragment_coded(track, frame, capture, deps, CODEC_VP8, false, data, payload)
+}
+
+/// [`fragment_layered`], for a frame in `codec`; with `wide`, a keyframe may
+/// take up to [`MAX_KEY_FRAGMENTS`].
+#[allow(clippy::too_many_arguments)]
+pub fn fragment_coded(
+    track: u8,
+    frame: u32,
+    capture: u32,
+    deps: Deps,
+    codec: u8,
+    wide: bool,
+    data: &[u8],
+    payload: usize,
+) -> Option<Vec<Vec<u8>>> {
     let piece = payload.checked_sub(HEADER).filter(|&n| n > 0)?;
     let count = data.len().div_ceil(piece).max(1);
-    if count > MAX_FRAGMENTS {
+    if count > if wide && deps.key { MAX_KEY_FRAGMENTS } else { MAX_FRAGMENTS } {
         return None;
     }
-    let flags = if deps.key { FLAG_KEY } else { 0 } | ((deps.layer.min(LAYERS - 1) << LAYER_SHIFT) & LAYER_MASK);
-    let back = if deps.key { 0 } else { deps.back.max(1) };
+    let flags = if deps.key { FLAG_KEY } else { 0 }
+        | ((deps.layer.min(LAYERS - 1) << LAYER_SHIFT) & LAYER_MASK)
+        | ((codec << CODEC_SHIFT) & CODEC_MASK);
+    let back = |i: usize| if deps.key { ((i >> 8) << 4 | count >> 8) as u8 } else { deps.back.max(1) };
     Some(
         (0..count)
             .map(|i| {
@@ -111,7 +143,7 @@ pub fn fragment_layered(
                 out.push(track);
                 out.extend_from_slice(&frame.to_be_bytes());
                 out.extend_from_slice(&capture.to_be_bytes());
-                out.extend_from_slice(&[i as u8, count as u8, flags, back]);
+                out.extend_from_slice(&[i as u8, count as u8, flags, back(i)]);
                 out.extend_from_slice(body);
                 out
             })
@@ -130,11 +162,24 @@ pub fn layer_of(bytes: &[u8]) -> Option<(u8, u8)> {
 
 /// The track, frame and piece count of a video datagram, sealed or not —
 /// what a relay counts arrivals by.
-pub fn pieces_of(bytes: &[u8]) -> Option<(u8, u32, u8)> {
-    if bytes.len() < HEADER || bytes[0] & !SEALED != KIND_VIDEO || bytes[11] == 0 {
+pub fn pieces_of(bytes: &[u8]) -> Option<(u8, u32, u16)> {
+    piece_of(bytes).map(|(track, frame, _, count)| (track, frame, count))
+}
+
+/// The track, frame, index and piece count of a video datagram, sealed or
+/// not — what a relay finds a piece by when it is asked for again.
+pub fn piece_of(bytes: &[u8]) -> Option<(u8, u32, u16, u16)> {
+    if bytes.len() < HEADER || bytes[0] & !SEALED != KIND_VIDEO {
         return None;
     }
-    Some((bytes[1], u32::from_be_bytes(bytes[2..6].try_into().ok()?), bytes[11]))
+    let (index, count) = place(bytes);
+    (count > 0).then_some((bytes[1], u32::from_be_bytes(bytes[2..6].try_into().ok()?), index, count))
+}
+
+/// A piece's index and count, from a whole header.
+fn place(bytes: &[u8]) -> (u16, u16) {
+    let high = if bytes[12] & FLAG_KEY != 0 { bytes[13] as u16 } else { 0 };
+    (bytes[10] as u16 | (high >> 4) << 8, bytes[11] as u16 | (high & 0xf) << 8)
 }
 
 /// One piece of a frame, borrowed from the datagram it came in.
@@ -143,10 +188,11 @@ pub struct Fragment<'a> {
     pub track: u8,
     pub frame: u32,
     pub capture: u32,
-    pub index: u8,
-    pub count: u8,
+    pub index: u16,
+    pub count: u16,
     pub key: bool,
     pub layer: u8,
+    pub codec: u8,
     pub back: u8,
     pub data: &'a [u8],
 }
@@ -158,7 +204,8 @@ pub fn parse(bytes: &[u8]) -> Option<Fragment<'_>> {
     if bytes.len() < HEADER || bytes[0] != KIND_VIDEO {
         return None;
     }
-    let (index, count, flags, back) = (bytes[10], bytes[11], bytes[12], bytes[13]);
+    let (index, count) = place(bytes);
+    let (flags, back) = (bytes[12], bytes[13]);
     let key = flags & FLAG_KEY != 0;
     if count == 0 || index >= count || (!key && back == 0) {
         return None;
@@ -171,6 +218,7 @@ pub fn parse(bytes: &[u8]) -> Option<Fragment<'_>> {
         count,
         key,
         layer: (flags & LAYER_MASK) >> LAYER_SHIFT,
+        codec: (flags & CODEC_MASK) >> CODEC_SHIFT,
         back: if key { 0 } else { back },
         data: &bytes[HEADER..],
     })
@@ -184,6 +232,8 @@ pub struct Frame {
     pub capture: u32,
     pub key: bool,
     pub layer: u8,
+    /// See [`CODEC_VP8`] and the rest.
+    pub codec: u8,
     /// Frames back to the one it needs.
     pub back: u8,
     pub data: Vec<u8>,
@@ -199,6 +249,7 @@ impl Frame {
 struct Partial {
     key: bool,
     layer: u8,
+    codec: u8,
     back: u8,
     capture: u32,
     pieces: Vec<Option<Vec<u8>>>,
@@ -242,6 +293,36 @@ impl Assembler {
         self.needs_key
     }
 
+    /// What to ask for again: frames that newer ones have overtaken with
+    /// pieces still missing, and frames nothing came of that a waiting one
+    /// needs (an empty list: all of it). A frame a relay held back on purpose
+    /// is needed by nothing that came, so it is not here. While a keyframe is
+    /// needed, only a keyframe is worth asking for.
+    pub fn missing(&self) -> Vec<(u32, Vec<u16>)> {
+        let Some(newest) = self.newest else { return Vec::new() };
+        let mut out: Vec<(u32, Vec<u16>)> = self
+            .partial
+            .iter()
+            .filter(|&(&n, p)| n != newest && (p.key || !self.needs_key))
+            .map(|(&n, p)| (n, (0..p.pieces.len()).filter(|&i| p.pieces[i].is_none()).map(|i| i as u16).collect()))
+            .collect();
+        if !self.needs_key {
+            for needs in self.ready.values().filter_map(Frame::needs) {
+                let known = self.decoded.contains(&needs) || self.lost.contains(&needs);
+                let here = self.partial.contains_key(&needs) || self.ready.contains_key(&needs);
+                if !known && !here && self.last.is_none_or(|l| newer(needs, l)) && !out.iter().any(|(n, _)| *n == needs) {
+                    out.push((needs, Vec::new()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The newest keyframe that has begun to arrive and is not whole yet.
+    pub fn key_coming(&self) -> Option<u32> {
+        self.partial.iter().rev().find(|(_, p)| p.key).map(|(&n, _)| n)
+    }
+
     /// The decoder lost its state (it errored, or was rebuilt): nothing but a
     /// keyframe can follow.
     pub fn reset(&mut self) {
@@ -265,6 +346,7 @@ impl Assembler {
         let partial = self.partial.entry(f.frame).or_insert_with(|| Partial {
             key: f.key,
             layer: f.layer,
+            codec: f.codec,
             back: f.back,
             capture: f.capture,
             pieces: vec![None; f.count as usize],
@@ -292,6 +374,7 @@ impl Assembler {
             capture: partial.capture,
             key: partial.key,
             layer: partial.layer,
+            codec: partial.codec,
             back: partial.back,
             data: partial.pieces.into_iter().flatten().flatten().collect(),
         };
@@ -390,6 +473,45 @@ mod tests {
     use super::*;
     use crate::{KIND_AUDIO, TRACK_MAIN, TRACK_SCREEN};
 
+    #[test]
+    fn a_wide_keyframe_and_its_codec_survive_the_wire() {
+        let data: Vec<u8> = (0..60_000u32).map(|i| (i % 251) as u8).collect();
+        let cut = |wide| fragment_coded(TRACK_SCREEN, 9, 1, Deps::plain(true), CODEC_AV1, wide, &data, 100);
+        assert!(cut(false).is_none(), "too many pieces for a room with somebody who cannot read them");
+        let pieces = cut(true).unwrap();
+        assert!(pieces.len() > MAX_FRAGMENTS);
+        assert_eq!(piece_of(&pieces[300]), Some((TRACK_SCREEN, 9, 300, pieces.len() as u16)));
+        let mut a = Assembler::default();
+        let out: Vec<Frame> = pieces.iter().rev().flat_map(|p| a.push(parse(p).unwrap())).collect();
+        assert_eq!((out.len(), out[0].codec, &out[0].data), (1, CODEC_AV1, &data));
+        assert!(fragment_coded(TRACK_SCREEN, 9, 1, Deps::plain(false), CODEC_AV1, true, &data, 100).is_none());
+    }
+
+    #[test]
+    fn what_is_lost_is_asked_for_and_mends_the_stream() {
+        let mut a = Assembler::default();
+        feed(&mut a, &frame(1, true, 300));
+        let two = frame(2, false, 300);
+        feed(&mut a, &two[..2]);
+        assert_eq!(a.missing(), vec![], "nothing newer has come: it may only be late");
+        assert_eq!(feed(&mut a, &frame(4, false, 50)), Vec::<u32>::new());
+        assert_eq!(a.missing(), vec![(2, vec![2, 3]), (3, vec![])], "the rest of 2, and all of 3, which 4 needs");
+        assert_eq!(feed(&mut a, &frame(3, false, 50)), Vec::<u32>::new());
+        assert_eq!(feed(&mut a, &two[2..]), vec![2, 3, 4], "no keyframe was needed");
+        assert!(!a.needs_key() && a.missing().is_empty());
+    }
+
+    #[test]
+    fn someone_new_asks_only_for_the_rest_of_a_keyframe() {
+        let mut a = Assembler::default();
+        feed(&mut a, &frame(5, false, 300)[..1]);
+        let key = frame(6, true, 300);
+        feed(&mut a, &key[1..]);
+        feed(&mut a, &frame(7, false, 50));
+        assert_eq!((a.missing(), a.key_coming()), (vec![(6, vec![0])], Some(6)));
+        assert_eq!(feed(&mut a, &key[..1]), vec![6]);
+    }
+
     const PAYLOAD: usize = 100;
 
     fn frame(n: u32, key: bool, len: usize) -> Vec<Vec<u8>> {
@@ -409,7 +531,7 @@ mod tests {
         assert!(pieces.iter().all(|p| p.len() <= PAYLOAD));
         let mut a = Assembler::default();
         let out: Vec<Frame> = pieces.iter().flat_map(|p| a.push(parse(p).unwrap())).collect();
-        assert_eq!(out, vec![Frame { frame: 7, capture: 123_456, key: true, layer: 0, back: 0, data }]);
+        assert_eq!(out, vec![Frame { frame: 7, capture: 123_456, key: true, layer: 0, codec: CODEC_VP8, back: 0, data }]);
     }
 
     #[test]
@@ -446,12 +568,15 @@ mod tests {
         let mut lossy = frame(1, false, 250);
         lossy.remove(1);
         assert!(feed(&mut a, &lossy).is_empty());
-        for n in 2..=5 {
+        let gap = GAP_FRAMES as u32;
+        for n in 2..=1 + gap {
             assert!(feed(&mut a, &frame(n, false, 50)).is_empty(), "frame {n} would smear");
         }
-        assert!(a.needs_key(), "four frames past a hole is a loss, not a delay");
-        assert_eq!(feed(&mut a, &frame(6, true, 50)), vec![6]);
-        assert_eq!(feed(&mut a, &frame(7, false, 50)), vec![7]);
+        assert!(!a.needs_key(), "the piece may still come: it has been asked for");
+        assert!(feed(&mut a, &frame(2 + gap, false, 50)).is_empty());
+        assert!(a.needs_key(), "this far past a hole is a loss, not a delay");
+        assert_eq!(feed(&mut a, &frame(3 + gap, true, 50)), vec![3 + gap]);
+        assert_eq!(feed(&mut a, &frame(4 + gap, false, 50)), vec![4 + gap]);
     }
 
     #[test]
@@ -561,7 +686,7 @@ mod tests {
     fn a_lost_base_layer_frame_waits_for_a_keyframe() {
         let mut a = Assembler::default();
         let mut got = Vec::new();
-        for n in 0..10 {
+        for n in 0..6 + GAP_FRAMES as u32 {
             if n == 4 {
                 continue;
             }

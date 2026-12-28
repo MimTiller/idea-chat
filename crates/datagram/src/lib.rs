@@ -266,6 +266,10 @@ impl core::fmt::Display for LinkError {
     }
 }
 
+/// Datagrams the browser may hold at once; see [`Link::connect`].
+#[cfg(target_arch = "wasm32")]
+const IN_FLIGHT: u32 = 32;
+
 /// One live connection.
 ///
 /// Cheap to clone, and every method takes `&self`, so the capture callback can
@@ -282,6 +286,7 @@ impl Link {
     ///
     /// `None` means "verify against the system roots", which is what a real
     /// deployment behind a CA certificate does.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn connect(url: &str, cert_hash: Option<Vec<u8>>) -> Result<Link, LinkError> {
         let url = url.parse().map_err(|e| LinkError::Transport(format!("{url}: {e}")))?;
         let builder = web_transport::ClientBuilder::new();
@@ -292,6 +297,30 @@ impl Link {
         .map_err(|e| LinkError::Transport(e.to_string()))?;
         let session = client.connect(url).await.map_err(|e| LinkError::Transport(e.to_string()))?;
         Ok(Link { session })
+    }
+
+    /// See the native counterpart. The browser takes one datagram at a time
+    /// unless told otherwise, and handing over the next waits a turn of the
+    /// event loop: 400 a second, 4 Mb/s, on any link. [`IN_FLIGHT`] is enough
+    /// to keep it busy and few enough that a voice packet behind them is not
+    /// held up.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn connect(url: &str, cert_hash: Option<Vec<u8>>) -> Result<Link, LinkError> {
+        use wasm_bindgen::JsValue;
+        let failed = |e: JsValue| LinkError::Transport(format!("{e:?}"));
+        let url: url::Url = url.parse().map_err(|e| LinkError::Transport(format!("{url}: {e}")))?;
+        let options = web_sys::WebTransportOptions::new();
+        if let Some(hash) = cert_hash {
+            let entry = web_sys::WebTransportHash::new();
+            entry.set_algorithm("sha-256");
+            entry.set_value_u8_array(&js_sys::Uint8Array::from(&hash[..]));
+            options.set_server_certificate_hashes(&[entry]);
+        }
+        let inner = web_sys::WebTransport::new_with_options(url.as_str(), &options).map_err(failed)?;
+        wasm_bindgen_futures::JsFuture::from(inner.ready()).await.map_err(failed)?;
+        // A browser without the setting keeps its own.
+        let _ = js_sys::Reflect::set(&inner.datagrams(), &"outgoingHighWaterMark".into(), &IN_FLIGHT.into());
+        Ok(Link { session: web_transport_wasm::Session::new(inner, url).into() })
     }
 
     /// Wrap a session that was accepted rather than dialled.

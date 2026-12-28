@@ -264,6 +264,9 @@ pub enum Announce {
     /// one place that knows speech from a keyboard. Plaintext to the relay,
     /// which can already tell from when our audio packets come.
     Speaking(bool),
+    /// The codecs its browser can show, a bit each (`1 << video::CODEC_*`).
+    /// Someone who never says gets VP8, and no wide keyframes.
+    Decodes(u8),
 }
 
 impl Announce {
@@ -271,6 +274,7 @@ impl Announce {
         match self {
             Announce::Mic(on) => format!("mic {}", if on { "on" } else { "off" }),
             Announce::Speaking(on) => format!("speaking {}", if on { "on" } else { "off" }),
+            Announce::Decodes(codecs) => format!("decodes {codecs}"),
         }
     }
 
@@ -280,7 +284,7 @@ impl Announce {
             "mic off" => Some(Announce::Mic(false)),
             "speaking on" => Some(Announce::Speaking(true)),
             "speaking off" => Some(Announce::Speaking(false)),
-            _ => None,
+            _ => text.strip_prefix("decodes ").and_then(|n| n.parse().ok()).map(Announce::Decodes),
         }
     }
 }
@@ -338,9 +342,63 @@ impl LossReport {
     }
 }
 
+/// Pieces of video a receiver lost, asked for again: `again #N/T F:I,I F`,
+/// a frame without a list being all of it. A relay that keeps what it
+/// forwarded answers itself and passes on only what it never had; one that
+/// does not passes it to everyone, and the sender answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Again {
+    pub target: u32,
+    pub track: u8,
+    pub frames: Vec<(u32, Vec<u16>)>,
+}
+
+/// The most pieces one [`Again`] may name.
+pub const AGAIN_MAX: usize = 256;
+
+impl Again {
+    pub fn to_text(&self) -> String {
+        let mut out = format!("again #{}/{}", self.target, self.track);
+        for (frame, pieces) in &self.frames {
+            out.push_str(&format!(" {frame}"));
+            for (i, p) in pieces.iter().enumerate() {
+                out.push_str(&format!("{}{p}", if i == 0 { ':' } else { ',' }));
+            }
+        }
+        out
+    }
+
+    pub fn parse(text: &str) -> Option<Again> {
+        let mut words = text.strip_prefix("again #")?.split(' ');
+        let (id, track) = words.next()?.split_once('/')?;
+        let mut left = AGAIN_MAX;
+        let frames = words
+            .map(|w| {
+                let (frame, pieces) = w.split_once(':').unwrap_or((w, ""));
+                let pieces = pieces.split(',').filter(|p| !p.is_empty()).map(|p| p.parse().ok()).collect::<Option<Vec<u16>>>()?;
+                left = left.checked_sub(pieces.len().max(1))?;
+                Some((frame.parse().ok()?, pieces))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Again { target: id.parse().ok()?, track: track.parse().ok()?, frames })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_again_round_trips() {
+        let a = Again { target: 5, track: 1, frames: vec![(70_000, vec![0, 3, 300]), (70_001, vec![])] };
+        assert_eq!(a.to_text(), "again #5/1 70000:0,3,300 70001");
+        assert_eq!(Again::parse(&a.to_text()), Some(a));
+        assert_eq!(Again::parse("again #5/1 x"), None);
+        assert_eq!(Again::parse("key #5/1"), None);
+        let greedy = Again { target: 5, track: 1, frames: vec![(1, (0..=AGAIN_MAX as u16).collect())] };
+        assert_eq!(Again::parse(&greedy.to_text()), None, "nobody gets to ask for everything");
+        assert_eq!(Announce::parse(&Announce::Decodes(13).to_text()), Some(Announce::Decodes(13)));
+    }
 
     #[test]
     fn loss_reports_round_trip() {
