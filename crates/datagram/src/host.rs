@@ -11,6 +11,12 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 const VALID_DAYS: u64 = 13;
 use sha2::{Digest, Sha256};
 
+use std::sync::Arc;
+use std::time::Instant;
+
+use web_transport_quinn::quinn;
+use web_transport_quinn::quinn::congestion::{Controller, ControllerFactory};
+
 use crate::{Link, LinkError};
 
 /// A self-signed certificate and the hash a client must pin to accept it.
@@ -147,6 +153,87 @@ mod tests {
     }
 }
 
+/// The builder's config, with [`Steady`] deciding how much is in flight.
+fn server_config(identity: &Identity) -> Result<quinn::ServerConfig, LinkError> {
+    let bad = |e: String| LinkError::Transport(format!("tls: {e}"));
+    let mut tls = rustls::ServerConfig::builder_with_provider(web_transport_quinn::crypto::default_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| bad(e.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(identity.chain.clone(), identity.key.clone_key())
+        .map_err(|e| bad(e.to_string()))?;
+    tls.alpn_protocols = vec![web_transport_quinn::ALPN.as_bytes().to_vec()];
+    let tls = quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| bad(e.to_string()))?;
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(tls));
+    let mut transport = quinn::TransportConfig::default();
+    // What a browser's own first packets are, so any path it reached us over
+    // takes them. Quinn drops to its least size after a burst of loss, and at
+    // 1200 the clients' full 1200-byte datagrams no longer fit: video stopped
+    // dead for a minute while voice went on.
+    transport.initial_mtu(1250).min_mtu(1250);
+    transport.congestion_controller_factory(Arc::new(Steady { window: Steady::START, eased: None }));
+    config.transport_config(Arc::new(transport));
+    Ok(config)
+}
+
+/// How much may be in flight to one client. The callers pick their own bitrate
+/// from the loss they see, so this only has to stay out of the way: quinn's
+/// default (Cubic) starts at 14 kB and drops by a third for every lost packet,
+/// which strangles video on any link with a little loss, and its BBR stops
+/// sending altogether after a stall. This one eases off a little on loss and
+/// never goes under what carries a good picture on a slow route.
+#[derive(Clone, Debug)]
+struct Steady {
+    window: u64,
+    /// When it last eased off: what was sent before that is the same trouble.
+    eased: Option<Instant>,
+}
+
+impl Steady {
+    const START: u64 = 192 * 1024;
+    const LEAST: u64 = 96 * 1024;
+    const MOST: u64 = 512 * 1024;
+}
+
+impl ControllerFactory for Steady {
+    fn build(self: Arc<Self>, _now: Instant, _mtu: u16) -> Box<dyn Controller> {
+        Box::new((*self).clone())
+    }
+}
+
+impl Controller for Steady {
+    fn on_ack(&mut self, _now: Instant, _sent: Instant, bytes: u64, app_limited: bool, _rtt: &quinn_proto::RttEstimator) {
+        if !app_limited {
+            self.window = (self.window + bytes / 8).min(Self::MOST);
+        }
+    }
+
+    fn on_congestion_event(&mut self, now: Instant, sent: Instant, _persistent: bool, _lost: u64) {
+        if self.eased.is_none_or(|at| sent > at) {
+            self.eased = Some(now);
+            self.window = (self.window * 9 / 10).max(Self::LEAST);
+        }
+    }
+
+    fn on_mtu_update(&mut self, _mtu: u16) {}
+
+    fn window(&self) -> u64 {
+        self.window
+    }
+
+    fn clone_box(&self) -> Box<dyn Controller> {
+        Box::new(self.clone())
+    }
+
+    fn initial_window(&self) -> u64 {
+        Self::START
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 /// Accepts incoming links. Native only — a browser can dial a WebTransport
 /// session but cannot host one.
 pub struct Listener {
@@ -159,6 +246,9 @@ impl Listener {
             .with_addr(addr)
             .with_certificate(identity.chain.clone(), identity.key.clone_key())
             .map_err(|e| LinkError::Transport(format!("listen on {addr}: {e}")))?;
+        // The same endpoint with our own pace: the builder only offers quinn's
+        // own controllers.
+        inner.set_server_config(Some(server_config(identity)?));
         Ok(Listener { inner })
     }
 

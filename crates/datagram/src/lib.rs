@@ -230,7 +230,12 @@ pub use host::{Identity, Listener, Request};
 /// A conservative floor rather than a guess: 1200 bytes is what fits inside a
 /// QUIC packet on a 1280-byte path, which is the minimum IPv6 MTU and
 /// therefore the number every QUIC implementation is safe to assume.
-pub const CONSERVATIVE_DATAGRAM: usize = 1200;
+///
+/// The packet, not what goes in it: QUIC's own headers and the relay's come
+/// off the 1200. A server that has met a burst of loss falls back to exactly
+/// that and refuses anything bigger, for a minute or more, so a datagram that
+/// only just does not fit is a picture that stops and a voice that does not.
+pub const CONSERVATIVE_DATAGRAM: usize = 1150;
 
 /// What arrived.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +274,13 @@ impl core::fmt::Display for LinkError {
 /// Datagrams the browser may hold at once; see [`Link::connect`].
 #[cfg(target_arch = "wasm32")]
 const IN_FLIGHT: u32 = 32;
+/// How long a datagram may wait in the browser for its turn to go out, ms.
+#[cfg(target_arch = "wasm32")]
+const OUT_MS: f64 = 600.0;
+/// Arrived datagrams the browser keeps for us until the page gets to them: a
+/// second of a heavy screen share.
+#[cfg(target_arch = "wasm32")]
+const WAITING: u32 = 1_024;
 
 /// One live connection.
 ///
@@ -316,9 +328,18 @@ impl Link {
             entry.set_value_u8_array(&js_sys::Uint8Array::from(&hash[..]));
             options.set_server_certificate_hashes(&[entry]);
         }
+        // Asked for, not promised: a browser that does not know it ignores it.
+        let _ = js_sys::Reflect::set(&options, &"congestionControl".into(), &"low-latency".into());
         let inner = web_sys::WebTransport::new_with_options(url.as_str(), &options).map_err(failed)?;
+        // A browser without the settings keeps its own. Incoming matters most:
+        // left alone, what arrives together while the page is busy — after any
+        // stall on the way — is thrown away but for the newest one.
+        let _ = js_sys::Reflect::set(&inner.datagrams(), &"incomingHighWaterMark".into(), &WAITING.into());
+        // And going out: by default one that has waited a little over a round
+        // trip for its turn is dropped without a word, which on a short route
+        // is every burst.
+        let _ = js_sys::Reflect::set(&inner.datagrams(), &"outgoingMaxAge".into(), &OUT_MS.into());
         wasm_bindgen_futures::JsFuture::from(inner.ready()).await.map_err(failed)?;
-        // A browser without the setting keeps its own.
         let _ = js_sys::Reflect::set(&inner.datagrams(), &"outgoingHighWaterMark".into(), &IN_FLIGHT.into());
         Ok(Link { session: web_transport_wasm::Session::new(inner, url).into() })
     }

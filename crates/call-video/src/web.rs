@@ -95,11 +95,11 @@ impl ScreenQuality {
         }
     }
     pub fn width(self) -> u32 { if self.height >= 1080 { 1920 } else { 1280 } }
-    /// The ceiling, bits per second: 720p30 1.8 Mb/s and 1080p30 3 Mb/s, scaled by the frame rate (a still page needs
+    /// The ceiling, bits per second: 720p30 2.5 Mb/s and 1080p30 4.5 Mb/s, and 1.4 times that for smoothness, scaled by the frame rate (a still page needs
     /// little more at 60; a scrolling one needs it).
     pub fn bitrate(self) -> u32 {
-        let base = if self.height >= 1080 { 3_000_000.0 } else { 1_800_000.0 };
-        let scale = match self.fps { 15 => 0.7, 60 => 1.6, _ => 1.0 };
+        let base = if self.height >= 1080 { 4_500_000.0 } else { 2_500_000.0 };
+        let scale = match self.fps { 15 => 0.7, 60 => 1.5, _ => 1.0 };
         (base * scale) as u32
     }
     /// "720p · 30 fps", for the picker.
@@ -168,7 +168,7 @@ web_glue::import! {
            const wake = G.get(w); const clock = () => performance.now(); \
            const st = { q: [], key: true, done: false, failed: false, ended: false, w: 0, h: 0, lastKey: 0, cap: null, \
              bitrate, fps, scale: 1, skip: 1, allow: 1, bad: {}, pick: null, turn: 0, out: 0, frame: null, fresh: false, still: 0, sent: 0, \
-             n: 0, bytes: 0, busy: 0, ticks: 0, since: clock(), over: 0, good: 0, patience: 8, raised: 0 }; \
+             n: 0, bytes: 0, busy: 0, ticks: 0, since: clock(), over: 0, good: 0, patience: 3, raised: 0, tired: false }; \
            const even = (n) => Math.max(2, Math.round(n * st.scale / 2) * 2); \
            const names = ['vp8', 'avc1', 'av01', 'vp09']; \
            st.cfg = (p, vw, vh) => { \
@@ -234,6 +234,7 @@ web_glue::import! {
              const area = even(st.vw) * even(st.vh) * fps / st.skip; \
              const thin = mode === 2 && st.scale > 0.5 && st.bitrate / area < least[st.pick.id]; \
              st.bytes = 0; st.busy = 0; st.ticks = 0; st.since = now; \
+             if (slow > 0.25) st.tired = true; \
              if (rate > st.bitrate * 1.35 || slow > 0.25 || thin) { st.over++; st.good = 0; } \
              else { st.over = 0; if (rate < st.bitrate * 1.1 && slow < 0.05) st.good++; } \
              const set = (scale, skip) => { st.scale = scale; st.skip = skip; st.over = 0; st.good = 0; st.w = 0; }; \
@@ -243,7 +244,8 @@ web_glue::import! {
                else if (mode === 1 && st.skip < 3) set(st.scale, st.skip + 1); \
                else st.over = 0; \
              } else if (st.good >= st.patience && (st.scale < 1 || st.skip > 1)) { \
-               const up = Math.min(1, st.scale / 0.8), more = area * (up / st.scale) ** 2; \
+               const room = st.bitrate / (st.vw * st.vh * fps) > least[st.pick.id] * 1.3; \
+               const up = mode === 2 && room && !st.tired ? 1 : Math.min(1, st.scale / 0.8), more = area * (up / st.scale) ** 2; \
                if (st.skip > 1) { st.raised = now; set(st.scale, st.skip - 1); } \
                else if (mode !== 2 || st.bitrate / more > least[st.pick.id] * 1.1) { st.raised = now; set(up, 1); } \
                else st.good = 0; } }; \
@@ -253,6 +255,9 @@ web_glue::import! {
              if (st.done || !st.pick || !vw || !vh || st.enc.state === 'closed') return; \
              if (st.n++ % st.skip) return; \
              if (mode) adapt(now); \
+             if (st.rate && vw === st.w && vh === st.h) { \
+               try { st.enc.configure(st.cfg(st.pick, vw, vh)); } catch (e) { console.error('[call-video] video encoder', e); } } \
+             st.rate = false; \
              if (vw !== st.w || vh !== st.h) { \
                try { st.enc.configure(st.cfg(st.pick, vw, vh)); } catch (e) { console.error('[call-video] video encoder', e); } \
                st.w = vw; st.h = vh; st.key = true; } \
@@ -288,9 +293,9 @@ web_glue::import! {
     // keyframe. Down to a third; 0 when it is there already.
     fn js_enc_shrink(s: u32) -> u32 =
         "(s) => { const t = G.get(s); if (t.scale < 0.45) return 0; t.scale *= 0.75; t.w = 0; return 1; }";
-    // A new bitrate: the timer reconfigures at the next frame, as for a new
-    // size, and that frame is a keyframe.
-    fn js_enc_rate(s: u32, b: u32) = "(s, b) => { const t = G.get(s); if (t.bitrate !== b) { t.bitrate = b; t.w = 0; } }";
+    // A new bitrate: the timer reconfigures at the next frame. No keyframe:
+    // only a new size needs one, and one per change is a burst per change.
+    fn js_enc_rate(s: u32, b: u32) = "(s, b) => { const t = G.get(s); if (t.bitrate !== b) { t.bitrate = b; t.rate = true; } }";
     // The oldest chunk's capture time, ms on performance.now() — the
     // VideoFrame's timestamp: the camera's own capture time for the frame on
     // show (`requestVideoFrameCallback`'s `captureTime`, which Chromium gives
@@ -697,6 +702,12 @@ impl Video {
         (mask | 1, room.values().all(|(_, said)| said.is_some()))
     }
 
+    /// Whether someone has just come and not yet said what they can show.
+    fn someone_new(&self) -> bool {
+        let now = now_ms();
+        self.0.room.borrow().values().any(|(since, said)| said.is_none() && now - since < SILENT_MS)
+    }
+
     /// Tell the screen share's encoder what it may use.
     fn choose_codec(&self) {
         let (mask, _) = self.everyone_shows();
@@ -800,7 +811,7 @@ impl Video {
         preview.set_native_source(Rc::new(native));
         drop(writer);
         let q = self.0.screen_quality.get();
-        self.start(TRACK_SCREEN, stream.raw(), preview, Some(stream), (SCREEN_BITRATE_MIN, if self.0.screen_smooth.get() { q.bitrate() * 3 / 2 } else { q.bitrate() }), q.fps, SCREEN_KEY_MS)?;
+        self.start(TRACK_SCREEN, stream.raw(), preview, Some(stream), (SCREEN_BITRATE_MIN, if self.0.screen_smooth.get() { q.bitrate() / 5 * 7 } else { q.bitrate() }), q.fps, SCREEN_KEY_MS)?;
         self.choose_codec();
         log("[call-video] screen share on");
         Ok(())
@@ -836,9 +847,9 @@ impl Video {
         fps: u32,
         key_ms: u32,
     ) -> Result<(), String> {
-        // A new track starts at its ceiling; bitrate control brings it down
-        // if the link says so.
-        let bitrate = max;
+        // A new track starts at its ceiling, or as near as bitrate control
+        // starts it (`call_rate`'s START_MOST); that moves it from there.
+        let bitrate = max.min(5_000_000);
         let mode = if track != TRACK_SCREEN { 0 } else if self.0.screen_smooth.get() { 2 } else { 1 };
         let handle = Rc::new(Cell::new(0u32));
         let wake = {
@@ -1128,6 +1139,15 @@ fn send_frame(shared: &Rc<Shared>, track: u8, key: bool, layer: u8, codec: u8, c
         while sent.len() > KEEP_FRAMES {
             sent.pop_front();
         }
+    }
+    if pieces.is_none() && Video(shared.clone()).someone_new() {
+        // Too big for the oldest client, and whether there is one here is not
+        // known yet: wait for the answer rather than shrink for everyone.
+        drop(stats);
+        if let Some(sender) = shared.senders.borrow().get(&track) {
+            sender.broken.set(true);
+        }
+        return;
     }
     if pieces.is_none() {
         // More pieces than a frame can have. Asking again gets another as

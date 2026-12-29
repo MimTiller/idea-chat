@@ -76,11 +76,25 @@ const LOSS_CUT: f64 = 0.10;
 const LOSS_CLEAR: f64 = 0.02;
 const GROW: f64 = 1.08;
 const GROW_STEP: f64 = 4_000.0;
-const CUT: f64 = 0.85;
+const CUT: f64 = 0.8;
+/// The least time between cuts: long enough for the last one to have emptied
+/// the queue that called for it, or one stall is cut for again and again.
+const CUT_GAP_MS: f64 = 2_000.0;
+/// Near where it last had to cut, the budget creeps instead of growing: past
+/// this share of it, by this much a second, until well over it.
+const NEAR: f64 = 0.9;
+const OVER: f64 = 1.25;
+const CREEP: f64 = 1.015;
 /// How long after a cut before growing again.
 const SETTLE_MS: f64 = 3_000.0;
 /// A report older than this no longer says anything about now.
 const REPORT_MS: f64 = 3_000.0;
+/// The most new video is started at, bps, however high it may go: growing the
+/// rest of the way takes seconds, and a weak link is not buried meanwhile.
+const START_MOST: f64 = 5_000_000.0;
+/// More refused than this in one second is not a passing stall: half a second
+/// of voice.
+const REFUSED_MOST: u64 = 25;
 const DELAY_OVER_MS: f64 = 150.0;
 /// How fast the round-trip floor forgets an old minimum, ms per tick — so a
 /// route that got permanently longer stops looking like a queue.
@@ -147,8 +161,14 @@ pub struct Controller {
     /// Loss each receiver last reported for us, and when.
     reports: HashMap<u32, (f64, f64)>,
     dropped: u64,
+    /// Whether our queues refused anything the tick before.
+    refused: bool,
+    /// Whether the loss was over [`LOSS_CUT`] the tick before.
+    lossy: bool,
     rtt_floor: Option<f64>,
     last_cut: f64,
+    /// What it was sending when it last had to cut: where the link gives out.
+    knee: Option<f64>,
     last: Option<Plan>,
 }
 
@@ -195,7 +215,11 @@ impl Controller {
     pub fn tick(&mut self, s: Signals) -> Plan {
         let now = s.now_ms;
         self.reports.retain(|_, (_, at)| now - *at <= REPORT_MS);
-        let overflowed = s.dropped > self.dropped;
+        // A handful refused at once is a stall that has passed; a link that
+        // cannot keep up refuses again the next second.
+        let refused = s.dropped > self.dropped;
+        let overflowed = refused && (self.refused || s.dropped - self.dropped > REFUSED_MOST);
+        self.refused = refused;
         self.dropped = s.dropped;
         if let Some(rtt) = s.rtt_ms {
             self.rtt_floor = Some(self.rtt_floor.map_or(rtt, |f| (f + FLOOR_DRIFT_MS).min(rtt)));
@@ -204,10 +228,11 @@ impl Controller {
         let ceiling = (AUDIO_MAX + s.video_max) as f64;
         let floor = (AUDIO_MIN + s.video_min) as f64;
         if self.budget <= 0.0 {
-            self.budget = ceiling;
+            self.budget = ceiling.min(floor + START_MOST);
         } else if ceiling > self.ceiling {
-            // A track turned on: it starts at its own ceiling.
-            self.budget += ceiling - self.ceiling;
+            // A track turned on: it starts at its own ceiling, or as near as
+            // is safe to try unasked.
+            self.budget += (ceiling - self.ceiling).min(START_MOST);
         }
         self.ceiling = ceiling;
 
@@ -223,17 +248,21 @@ impl Controller {
                     (Some(rtt), Some(f)) => rtt > f + DELAY_OVER_MS && rtt > f * 1.5,
                     _ => false,
                 };
+                // One bad second is a stall that has passed.
+                let high = loss.filter(|&l| l > LOSS_CUT);
+                let again = std::mem::replace(&mut self.lossy, high.is_some());
                 let why = if overflowed {
                     self.cut(CUT, now);
                     Why::Queue
-                } else if let Some(l) = loss.filter(|&l| l > LOSS_CUT) {
+                } else if let Some(l) = high.filter(|_| again) {
                     self.cut(1.0 - l / 2.0, now);
                     Why::Loss(l)
                 } else if delayed {
                     self.cut(CUT, now);
                     Why::Delay
                 } else if loss.is_none_or(|l| l <= LOSS_CLEAR) && now - self.last_cut >= SETTLE_MS {
-                    self.budget = (self.budget * GROW + GROW_STEP).min(ceiling);
+                    let near = self.knee.is_some_and(|k| self.budget >= k * NEAR && self.budget < k * OVER);
+                    self.budget = (self.budget * if near { CREEP } else { GROW } + GROW_STEP).min(ceiling);
                     if self.budget >= ceiling { Why::Ceiling } else { Why::Growing }
                 } else if self.budget >= ceiling && loss.is_none_or(|l| l <= LOSS_CLEAR) {
                     Why::Ceiling
@@ -250,6 +279,15 @@ impl Controller {
     }
 
     fn cut(&mut self, by: f64, now: f64) {
+        if now - self.last_cut < CUT_GAP_MS && self.last_cut > 0.0 {
+            return;
+        }
+        // A second cut on the way down is the same trouble, not a lower knee.
+        if now - self.last_cut > 2.0 * CUT_GAP_MS || self.knee.is_none() {
+            self.knee = Some(self.budget);
+        } else {
+            self.knee = self.knee.map(|k| k.min(self.budget * 1.2));
+        }
         self.budget *= by;
         self.last_cut = now;
     }
@@ -291,8 +329,11 @@ struct Pieces {
     got: u32,
 }
 
-/// A frame this many behind the newest has had all the time it will get.
-const SETTLE_FRAMES: u32 = 3;
+/// A frame this many behind the newest has had all the time it will get: half
+/// a second at 30 a second. Late is not lost — a stalled Wi-Fi or a piece sent
+/// again arrives well inside this, and calling it lost cuts the picture for
+/// nothing.
+const SETTLE_FRAMES: u32 = 15;
 
 #[derive(Debug)]
 struct Window {
@@ -435,6 +476,8 @@ pub struct Throttle {
     clear_ms: f64,
     /// When it last stepped up.
     stepped_up: f64,
+    /// Whether the report before this one was bad too.
+    bad: bool,
 }
 
 impl Default for Throttle {
@@ -445,6 +488,7 @@ impl Default for Throttle {
             clear_since: None,
             clear_ms: THROTTLE_CLEAR_MS,
             stepped_up: f64::NEG_INFINITY,
+            bad: false,
         }
     }
 }
@@ -458,9 +502,11 @@ impl Throttle {
     /// when it changes.
     pub fn observe(&mut self, loss: f64, now_ms: f64) -> Option<u8> {
         let before = self.level;
+        // One bad second is a stall, and it is over; two are a link that is full.
+        let again = std::mem::replace(&mut self.bad, loss > THROTTLE_LOSS);
         if loss > THROTTLE_LOSS {
             self.clear_since = None;
-            if self.level < THROTTLE_MAX && now_ms - self.changed >= THROTTLE_STEP_MS {
+            if again && self.level < THROTTLE_MAX && now_ms - self.changed >= THROTTLE_STEP_MS {
                 if now_ms - self.stepped_up < THROTTLE_RELAPSE_MS {
                     self.clear_ms = (self.clear_ms * 2.0).min(THROTTLE_CLEAR_MAX_MS);
                 }
@@ -556,10 +602,11 @@ mod tests {
     fn loss_everyone_sees_cuts_and_clearing_grows_back() {
         let mut c = Controller::default();
         let (t, before) = run(&mut c, 0.0, 2, &[0.0, 0.0]);
-        let (t, cut) = run(&mut c, t, 4, &[0.3, 0.25]);
+        let (t, cut) = run(&mut c, t, 9, &[0.3, 0.25]);
         assert!(matches!(cut.why, Why::Loss(l) if (l - 0.25).abs() < 1e-9), "the least loss: {:?}", cut.why);
-        // Four seconds of cutting by half the loss: 0.875⁴ ≈ 59%.
-        assert!(total(cut) < total(before) * 60 / 100, "{} after 4 s at 25% loss, from {}", total(cut), total(before));
+        // The first bad second is let pass, then a cut by half the loss
+        // every other second: 0.875⁴ ≈ 59%.
+        assert!(total(cut) < total(before) * 60 / 100, "{} after 9 s at 25% loss, from {}", total(cut), total(before));
         assert_eq!(cut.audio, AUDIO_RUNGS[0], "voice is the last thing cut: video {}", cut.video_bps);
         // Clears: holds for the settling time, then grows back to the ceiling.
         let (t, held) = run(&mut c, t, 2, &[0.0, 0.0]);
@@ -579,7 +626,7 @@ mod tests {
     fn a_little_loss_holds() {
         let mut c = Controller::default();
         let (t, _) = run(&mut c, 0.0, 2, &[0.0]);
-        let (t, cut) = run(&mut c, t, 1, &[0.2]);
+        let (t, cut) = run(&mut c, t, 2, &[0.2]);
         let (_, held) = run(&mut c, t, 10, &[0.05]);
         assert_eq!((total(held), held.why), (total(cut), Why::Holding));
     }
@@ -596,7 +643,7 @@ mod tests {
         let mut s = Signals { video_min: 0, video_max: 0, ..signals(0.0) };
         alone.report(1, 0.0, 0.0);
         assert_eq!(alone.tick(s).audio, AUDIO_RUNGS[0]);
-        for k in 1..5 {
+        for k in 1..13 {
             s.now_ms = k as f64 * 1000.0;
             alone.report(1, 0.5, s.now_ms);
             alone.tick(s);
@@ -610,9 +657,12 @@ mod tests {
         let mut c = Controller::default();
         let first = c.tick(signals(0.0));
         let p = c.tick(Signals { dropped: 3, ..signals(1000.0) });
+        assert_eq!(total(p), total(first), "one short stall is let pass");
+        let p = c.tick(Signals { dropped: 6, ..signals(2000.0) });
         assert_eq!(p.why, Why::Queue);
         assert!(total(p) < total(first));
-        assert_ne!(c.tick(Signals { dropped: 3, ..signals(2000.0) }).why, Why::Queue, "only new drops count");
+        assert_ne!(c.tick(Signals { dropped: 6, ..signals(3000.0) }).why, Why::Queue, "only new drops count");
+        assert_eq!(c.tick(Signals { dropped: 60, ..signals(4000.0) }).why, Why::Queue, "a lot at once does not wait");
     }
 
     #[test]
@@ -715,6 +765,7 @@ mod tests {
     fn a_throttle_steps_down_on_loss_and_back_up_once_clear() {
         let mut t = Throttle::default();
         assert_eq!(t.observe(0.0, 0.0), None);
+        assert_eq!(t.observe(0.2, 1_000.0), None, "one bad second is let pass");
         assert_eq!(t.observe(0.2, 2_000.0), Some(1));
         assert_eq!(t.observe(0.2, 3_000.0), None, "the last step has not had time to show");
         assert_eq!(t.observe(0.2, 4_000.0), Some(2));
@@ -804,8 +855,13 @@ mod tests {
                 m.observe_video(1, 0, f, 4);
             }
         }
-        // Seven frames settled (0..=6): 28 pieces, 4 lost.
-        assert_eq!(m.window(), vec![(1, 142)], "the worse of the audio (none lost) and the video");
+        // The rest of a second, so that nine of those are settled: 36 pieces, 4 lost.
+        for f in 10..10 + SETTLE_FRAMES - 1 {
+            for _ in 0..4 {
+                m.observe_video(1, 0, f, 4);
+            }
+        }
+        assert_eq!(m.window(), vec![(1, 111)], "the worse of the audio (none lost) and the video");
     }
 
     #[test]
@@ -813,7 +869,7 @@ mod tests {
         let mut m = LossMeter::default();
         // A camera and a screen share, numbering their frames independently;
         // the screen's odd frames held back by a relay, never seen at all.
-        for f in 0..12u32 {
+        for f in 0..24u32 {
             m.observe_video(2, 0, f, 1);
             if f % 2 == 0 {
                 m.observe_video(2, 1, f, 1);

@@ -466,6 +466,7 @@ fn spawn_rate(
                 break;
             }
             let lost = meter.borrow_mut().window();
+            let told = format!("{lost:?}");
             if !lost.is_empty() {
                 let _ = link.control(&LossReport(lost).to_text()).await;
             }
@@ -480,6 +481,16 @@ fn spawn_rate(
             let plan = controller.borrow_mut().tick(signals);
             voice.set(call_audio::Rate { bps: plan.audio.bps, fullband: plan.audio.fullband });
             video.set_bitrate(plan.video_bps);
+            if stats_wanted() {
+                let v = video.stats();
+                log(&format!(
+                    "[call-stats] {:.0} sharing {}x{} codec {}{} | plan {}k {:?} | loss of us {:?} | rtt {:?} | unsent {} dropped {} | down {} up {} | we lose {}",
+                    signals.now_ms / 1000.0, v.screen_width, v.screen_height, v.screen_codec,
+                    if v.screen_hardware { " hardware" } else { "" }, plan.video_bps / 1000, plan.why, controller.borrow().loss(signals.now_ms),
+                    signals.rtt_ms.map(|r| r.round()), stats.borrow().unsent, v.frames_dropped,
+                    traffic.borrow().video_down, traffic.borrow().video_up, told,
+                ));
+            }
         }
     });
 }
@@ -815,6 +826,21 @@ fn schedule_renewal(link: &Link, renew: Renew, secs: u64, generation: &Rc<Cell<u
             }
         }
     });
+}
+
+/// Whether to write what the call is doing to the console once a second:
+/// `?callstats` on the page, or `callstats = 1` typed in the console.
+#[cfg(target_arch = "wasm32")]
+fn stats_wanted() -> bool {
+    web_sys::window().is_some_and(|w| {
+        w.location().search().is_ok_and(|q| q.contains("callstats"))
+            || js_sys::Reflect::get(&w, &"callstats".into()).is_ok_and(|v| v.is_truthy())
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stats_wanted() -> bool {
+    false
 }
 
 /// Whether the page asked for `?lipsync=off` (video shown as it decodes). Web only.
