@@ -109,6 +109,11 @@ impl Clocks {
         self.0.insert((sender, audio_track), clock);
     }
 
+    /// The clock of audio track `track` itself, if it is being heard.
+    pub fn own(&self, sender: u32, track: u8) -> Option<AudioClock> {
+        self.0.get(&(sender, track)).copied()
+    }
+
     /// The clock video track `track` of `sender` follows: the audio track of
     /// its own number, or the microphone's when it has none — a screen share
     /// without sound is held to the voice of whoever is talking over it.
@@ -145,6 +150,81 @@ pub fn due(queue: &[Queued], clock: Option<AudioClock>, now: f64, max_hold: f64)
             None => true,
         })
         .count()
+}
+
+/// When to show a screen share: a steady clock, a fixed delay behind the
+/// sender's, so that what the network does to the arrivals does not show. A
+/// viewer of a game or a film would rather see it a second late than uneven.
+///
+/// It keeps one number, how far our clock is ahead of the capture time being
+/// shown, and moves it slowly: to the share's own sound when it has any (which
+/// is held back as long, see `call_audio`), else to the quickest arrival of
+/// late plus the delay.
+#[derive(Debug, Default)]
+pub struct Playout {
+    behind: Option<f64>,
+    /// The least (arrival - capture) in this window and the last, and when
+    /// this one began.
+    least: Option<f64>,
+    before: Option<f64>,
+    since: f64,
+    /// Since when the share's own sound has had a clock.
+    heard: Option<f64>,
+}
+
+/// How long the quickest arrival is remembered, at least.
+const PLAYOUT_WINDOW_MS: f64 = 10_000.0;
+/// Further off than this it jumps: a share that restarted, a machine that slept.
+const PLAYOUT_JUMP_MS: f64 = 2_000.0;
+/// How long the sound must have been playing before its clock is believed:
+/// until its buffers are full it says less than it will.
+const PLAYOUT_HEARD_MS: f64 = 1_500.0;
+/// Closer than this it does not move at all: the sound's clock is only good to
+/// a packet or two.
+const PLAYOUT_REST_MS: f64 = 25.0;
+
+impl Playout {
+    /// A whole frame captured at `capture` arrived at `now`.
+    pub fn arrived(&mut self, capture: f64, now: f64) {
+        let took = now - capture;
+        if self.least.is_none() || now - self.since > PLAYOUT_WINDOW_MS {
+            (self.before, self.least, self.since) = (self.least, Some(took), now);
+        }
+        self.least = self.least.map(|l| l.min(took));
+    }
+
+    /// How long after the quickest arrival frames are being shown.
+    pub fn delay(&self) -> Option<f64> {
+        Some(self.behind? - self.least?)
+    }
+
+    /// The capture time to show at `now`, called once a drawn frame. `sound`
+    /// is the clock of the share's own audio.
+    pub fn shows(&mut self, sound: Option<AudioClock>, now: f64, delay: f64) -> Option<f64> {
+        let quickest = match (self.least, self.before) {
+            (Some(a), Some(b)) => a.min(b),
+            (a, b) => a.or(b)?,
+        };
+        let sound = sound.filter(|c| c.fresh(now));
+        self.heard = sound.map(|_| self.heard.unwrap_or(now));
+        let wanted = match sound.filter(|_| self.heard.is_some_and(|at| now - at >= PLAYOUT_HEARD_MS)) {
+            Some(c) => now - c.audible_at(now),
+            None => quickest + delay,
+        };
+        let behind = match self.behind {
+            Some(b) if (wanted - b).abs() <= PLAYOUT_JUMP_MS => {
+                let off = wanted - b;
+                // Half a millisecond a frame, three in a hundred, is not seen;
+                // far out, as when the sound has only just begun, up to a
+                // quarter, which is better than seconds out of step.
+                let step = (off.abs() * 0.01).clamp(0.5, 4.0);
+                if off.abs() > PLAYOUT_REST_MS { b + off.clamp(-step, step) } else { b }
+            }
+            _ => wanted,
+        };
+        self.behind = Some(behind);
+        Some(now - behind)
+    }
 }
 
 #[cfg(test)]
@@ -193,6 +273,51 @@ mod tests {
         assert_eq!(clocks.for_video(8, 0), None);
         clocks.forget(7);
         assert_eq!(clocks.for_video(7, 0), None);
+    }
+
+    #[test]
+    fn a_share_plays_at_a_steady_pace_whatever_the_arrivals_do() {
+        let mut p = Playout::default();
+        // Captured every 33 ms, 5000 apart on the clocks, and up to 200 late.
+        let mut last = None;
+        for n in 0..600u32 {
+            let capture = n as f64 * 33.0;
+            let late = if n % 40 < 6 { 200.0 } else { 30.0 };
+            p.arrived(capture, 5_000.0 + capture + late);
+            let shown = p.shows(None, 5_000.0 + capture + 30.0, 1_000.0).unwrap();
+            if let Some(l) = last {
+                let step: f64 = shown - l;
+                // The first few were late ones, so it eases to the quicker;
+                // once there, not a hair either way.
+                let most = if n < 400 { 2.0 } else { 0.5 };
+                assert!((step - 33.0).abs() <= most, "frame {n}: a step of {step}");
+            }
+            last = Some(shown);
+        }
+        // A second behind the quickest.
+        assert!((last.unwrap() - (599.0 * 33.0 - 1_000.0)).abs() < 180.0);
+    }
+
+    #[test]
+    fn a_share_follows_its_sound_slowly_and_a_restart_at_once() {
+        let mut p = Playout::default();
+        p.arrived(0.0, 1_000.0);
+        assert_eq!(p.shows(None, 1_000.0, 1_000.0), Some(-1_000.0));
+        // The sound is 300 further on. Not believed at first; then followed a
+        // few milliseconds a frame, and less as it gets near.
+        let sound = |now: f64| Some(AudioClock { capture: now - 1_700.0, at: now });
+        assert_eq!(p.shows(sound(1_016.0), 1_016.0, 1_000.0), Some(1_016.0 - 2_000.0));
+        let mut now = 1_016.0 + PLAYOUT_HEARD_MS;
+        assert_eq!(p.shows(sound(now), now, 1_000.0), Some(now - 1_997.0));
+        for _ in 0..400 {
+            now += 16.0;
+            p.shows(sound(now), now, 1_000.0);
+        }
+        let off = now - p.shows(sound(now), now, 1_000.0).unwrap() - 1_700.0;
+        assert!(off.abs() <= PLAYOUT_REST_MS, "{off} out after six seconds");
+        // A new share, whose clock starts again.
+        let far = Some(AudioClock { capture: 90_000.0, at: now });
+        assert_eq!(p.shows(far, now, 1_000.0), Some(90_000.0));
     }
 
     fn q(capture: f64, decoded: f64) -> Queued {

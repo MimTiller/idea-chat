@@ -104,7 +104,7 @@ impl Receiver {
         let gain = self.volumes.get(key);
         // Opened outside any borrow of `peers`' entry, since it awaits.
         if self.peers.get(&key).map(|p| p.rate != rate).unwrap_or(true) {
-            match Peer::open(rate, gain).await {
+            match Peer::open(rate, gain, key.1 == call_proto::TRACK_SCREEN).await {
                 Ok(peer) => {
                     if let Some(old) = self.peers.insert(key, peer) {
                         self.retired.add(&old);
@@ -149,6 +149,13 @@ impl Receiver {
     }
 }
 
+/// A screen share's sound is held back as its picture is
+/// (`call_video::SHARE_DELAY_MS`), so that nothing on the way is heard: most of
+/// it past the jitter buffer, which only gives when a packet comes and so does
+/// not help while none do.
+const SHARE_CUSHION_MS: u32 = 500;
+const SHARE_BUFFER_MS: f32 = 200.0;
+
 /// One person we can hear.
 struct Peer {
     output: audio_io::Output,
@@ -163,19 +170,24 @@ struct Peer {
 impl Peer {
     /// `gain` is applied from the first sample: someone turned down before
     /// they arrived must not be loud for the word that announced them.
-    async fn open(rate: u32, gain: f32) -> Result<Peer, String> {
+    async fn open(rate: u32, gain: f32, share: bool) -> Result<Peer, String> {
         let decoder = audio_codec::Decoder::new(FRAME, rate, 1).map_err(|e| e.to_string())?;
         let output = audio_io::Output::open(audio_io::OutputConfig {
             channels: 1,
             // Two packets of cushion: the producer hands over a frame at an
             // instant and then nothing for 20 ms, and a cushion of exactly one
             // touches empty on every cycle.
-            cushion_frames: Some(2 * FRAME.ms() * audio_io::PREFERRED_RATE / 1000),
+            cushion_frames: Some(if share { SHARE_CUSHION_MS } else { 2 * FRAME.ms() } * audio_io::PREFERRED_RATE / 1000),
             ..Default::default()
         })
         .await
         .map_err(|e| e.to_string())?;
-        let buffer = jitter::Buffer::new(jitter::Tuning::default(), decoder, rate, 1);
+        let tuning = if share {
+            jitter::Tuning { min_ms: SHARE_BUFFER_MS, max_ms: SHARE_BUFFER_MS, ..Default::default() }
+        } else {
+            jitter::Tuning::default()
+        };
+        let buffer = jitter::Buffer::new(tuning, decoder, rate, 1);
         // Started after the await, so the time spent opening the output is not
         // counted as a backlog.
         let clock = jitter::Clock::new(buffer.frame_ms(), MAX_CATCHUP, now_ms());

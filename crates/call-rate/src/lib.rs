@@ -91,7 +91,7 @@ const SETTLE_MS: f64 = 3_000.0;
 const REPORT_MS: f64 = 3_000.0;
 /// The most new video is started at, bps, however high it may go: growing the
 /// rest of the way takes seconds, and a weak link is not buried meanwhile.
-const START_MOST: f64 = 5_000_000.0;
+const START_MOST: f64 = 3_500_000.0;
 /// More refused than this in one second is not a passing stall: half a second
 /// of voice.
 const REFUSED_MOST: u64 = 25;
@@ -255,7 +255,9 @@ impl Controller {
                     self.cut(CUT, now);
                     Why::Queue
                 } else if let Some(l) = high.filter(|_| again) {
-                    self.cut(1.0 - l / 2.0, now);
+                    // By half the loss; by most of it when it is heavy, which is
+                    // a browser that throws away what it cannot send (Firefox).
+                    self.cut(if l > 0.3 { 1.0 - l * 0.8 } else { 1.0 - l / 2.0 }, now);
                     Why::Loss(l)
                 } else if delayed {
                     self.cut(CUT, now);

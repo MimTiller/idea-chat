@@ -25,6 +25,7 @@ pub struct VideoStats {
     pub frames_shown: u64,
     pub keys_asked: u64,
     pub sync_hold_ms: f64,
+    pub share_delay_ms: f64,
     pub screen_width: u32,
     pub screen_height: u32,
     pub width: u32,

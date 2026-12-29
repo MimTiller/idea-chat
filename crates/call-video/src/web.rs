@@ -131,15 +131,28 @@ const KEY_PATIENCE_MS: f64 = 1_200.0;
 /// asked for, and how many times.
 const AGAIN_AFTER_MS: f64 = 15.0;
 const AGAIN_GAP_MS: f64 = 120.0;
-const AGAIN_TRIES: u8 = 4;
+const AGAIN_TRIES: u8 = 6;
 /// Frames kept to send again: a second or so. The relay keeps its own, so
 /// these are for what was lost before it.
 const KEEP_FRAMES: usize = 40;
+/// Bytes that may be sent again in a second however low the bitrate: a
+/// keyframe's worth of holes.
+const REPEAT_LEAST: usize = 60_000;
 /// How long someone new may take to say what they can show before they are
 /// taken for a client that never does.
-const SILENT_MS: f64 = 1_500.0;
+const SILENT_MS: f64 = 3_000.0;
 /// The longest a decoded frame waits for the audio to catch up.
 pub const MAX_HOLD_MS: f64 = 600.0;
+/// How far behind the sender a screen share is shown: enough to ride out a
+/// stalled Wi-Fi and a piece sent again without a stutter. Its sound is held
+/// as long (`call_audio`'s SHARE_CUSHION_MS and SHARE_BUFFER_MS).
+pub const SHARE_DELAY_MS: f64 = 1_000.0;
+/// How long before its turn a share's frame is decoded. They wait compressed:
+/// a second of decoded 1080p is more than some decoders have room for.
+const DECODE_AHEAD_MS: f64 = 150.0;
+/// Frames waiting past this many are decoded whether due or not: a hidden tab
+/// draws nothing, and its queue must not grow for ever.
+const PENDING_MOST: usize = 240;
 /// A remote track that has sent nothing for this long has stopped — a camera
 /// turned off, a share ended — and its tile goes. Senders produce frames at
 /// a steady rate however still the picture, so silence this long is not a
@@ -154,11 +167,18 @@ web_glue::import! {
     // A keyframe is made when asked (`key`) and every `keyms` regardless. A
     // picture that has not changed for a second is sent twice a second.
     //
+    // A frame is stamped with when it was captured, by the track's own clock:
+    // when it got here says how busy the machine is. `ahead` is how far ours
+    // is in front of that one, by the quickest frame of late.
+    //
     // `mode`: 0 a camera, 1 a share for quality, 2 a share for smoothness.
     // `choose` picks the codec from what `allow` (a bit per codec) and the
     // browser support, in temporal layers (L1T3) where it can, so a
     // throttling relay can hold layers back from a weak download. An encoder
-    // that errors is struck off and the next one tried.
+    // that errors is struck off and the next one tried, and so is one made by
+    // the hardware that cannot keep up. `plain`: a browser that hands over no
+    // frames from the track is Firefox, whose VP8 is twice as fast as the rest
+    // of what it makes itself; the picture is only shrunk when that is slow too.
     #[catch]
     fn js_enc_open(s: u32, wake: u32, bitrate: u32, fps: u32, keyms: u32, mode: u32) -> u32 =
         "(s, w, bitrate, fps, keyms, mode) => { \
@@ -168,7 +188,8 @@ web_glue::import! {
            const wake = G.get(w); const clock = () => performance.now(); \
            const st = { q: [], key: true, done: false, failed: false, ended: false, w: 0, h: 0, lastKey: 0, cap: null, \
              bitrate, fps, scale: 1, skip: 1, allow: 1, bad: {}, pick: null, turn: 0, out: 0, frame: null, fresh: false, still: 0, sent: 0, \
-             n: 0, bytes: 0, busy: 0, ticks: 0, since: clock(), over: 0, good: 0, patience: 3, raised: 0, tired: false }; \
+             n: 0, bytes: 0, busy: 0, ticks: 0, since: clock(), over: 0, good: 0, patience: 3, raised: 0, tired: false, \
+             plain: typeof MediaStreamTrackProcessor === 'undefined' }; \
            const even = (n) => Math.max(2, Math.round(n * st.scale / 2) * 2); \
            const names = ['vp8', 'avc1', 'av01', 'vp09']; \
            st.cfg = (p, vw, vh) => { \
@@ -185,6 +206,7 @@ web_glue::import! {
              if (mode) { \
                add(2, 'av01.0.09M.08', true); h264.forEach((c) => add(1, c, true)); add(3, 'vp09.00.41.08', true); \
                if (mode === 1) { add(2, 'av01.0.09M.08'); add(3, 'vp09.00.41.08'); h264.forEach((c) => add(1, c)); } \
+               else if (st.plain) add(0, 'vp8'); \
                else { h264.forEach((c) => add(1, c)); add(2, 'av01.0.09M.08'); add(3, 'vp09.00.41.08'); } } \
              add(0, 'vp8'); \
              const only = mode ? new URLSearchParams(location.search).get('codec') : null; \
@@ -210,9 +232,12 @@ web_glue::import! {
                  if (st.pick && (st.pick.id || st.pick.svc)) { st.bad[st.pick.codec + !!st.pick.hw] = 1; st.pick = null; st.make(); st.choose(); } \
                  else st.failed = true; } }); \
              st.enc = enc; st.w = 0; st.key = true; }; \
-           const take = (f) => { if (st.frame) st.frame.close(); st.frame = f; st.fresh = true; st.cap = clock(); st.vw = f.displayWidth; st.vh = f.displayHeight; }; \
+           const take = (f) => { if (st.frame) st.frame.close(); st.frame = f; st.fresh = true; \
+             const now = clock(), at = f.timestamp / 1000; \
+             if (st.ahead === undefined || now - at < st.ahead || now - at > st.ahead + 5000) st.ahead = now - at; else st.ahead += 0.02; \
+             st.cap = at + st.ahead; st.vw = f.displayWidth; st.vh = f.displayHeight; }; \
            if (typeof MediaStreamTrackProcessor !== 'undefined') { \
-             st.reader = new MediaStreamTrackProcessor({ track }).readable.getReader(); \
+             st.reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader(); \
              (async () => { for (;;) { let r; try { r = await st.reader.read(); } catch (_) { break; } \
                if (r.done) break; if (st.done) { r.value.close(); break; } take(r.value); } })(); \
              st.grab = (timestamp) => st.frame && new VideoFrame(st.frame, { timestamp }); \
@@ -238,7 +263,10 @@ web_glue::import! {
              if (rate > st.bitrate * 1.35 || slow > 0.25 || thin) { st.over++; st.good = 0; } \
              else { st.over = 0; if (rate < st.bitrate * 1.1 && slow < 0.05) st.good++; } \
              const set = (scale, skip) => { st.scale = scale; st.skip = skip; st.over = 0; st.good = 0; st.w = 0; }; \
-             if (st.over >= 2) { \
+             if (st.over >= 2 && slow > 0.25 && st.pick.id && (st.pick.hw || st.plain)) { \
+               console.log('[call-video] ' + st.pick.codec + ' cannot keep up here: trying another'); \
+               st.bad[st.pick.codec + !!st.pick.hw] = 1; st.over = 0; st.good = 0; st.tired = false; st.choose(); \
+             } else if (st.over >= 2) { \
                if (now - st.raised < 12000) st.patience = Math.min(60, st.patience * 2); \
                if (mode === 2 ? st.scale > 0.4 : st.skip >= 3 && st.scale > 0.4) set(st.scale * 0.8, st.skip); \
                else if (mode === 1 && st.skip < 3) set(st.scale, st.skip + 1); \
@@ -295,7 +323,8 @@ web_glue::import! {
         "(s) => { const t = G.get(s); if (t.scale < 0.45) return 0; t.scale *= 0.75; t.w = 0; return 1; }";
     // A new bitrate: the timer reconfigures at the next frame. No keyframe:
     // only a new size needs one, and one per change is a burst per change.
-    fn js_enc_rate(s: u32, b: u32) = "(s, b) => { const t = G.get(s); if (t.bitrate !== b) { t.bitrate = b; t.rate = true; } }";
+    // Firefox makes one anyway, so there only a change worth it is passed on.
+    fn js_enc_rate(s: u32, b: u32) = "(s, b) => { const t = G.get(s); if (t.bitrate !== b && !(t.plain && Math.abs(b - t.bitrate) < t.bitrate / 4)) { t.bitrate = b; t.rate = true; } }";
     // The oldest chunk's capture time, ms on performance.now() — the
     // VideoFrame's timestamp: the camera's own capture time for the frame on
     // show (`requestVideoFrameCallback`'s `captureTime`, which Chromium gives
@@ -418,6 +447,8 @@ pub struct VideoStats {
     /// How long decoded frames have been held for lip sync, on average across
     /// everyone we can see, in ms.
     pub sync_hold_ms: f64,
+    /// How far behind its arrival the screen share we watch is shown, in ms.
+    pub share_delay_ms: f64,
     /// What our screen share is being encoded at, right now. 0×0 when off.
     pub screen_width: u32,
     pub screen_height: u32,
@@ -455,6 +486,8 @@ struct Sender {
     broken: Cell<bool>,
     /// The last frames sent, by number, to send again what the relay never got.
     sent: RefCell<VecDeque<(u32, Vec<Vec<u8>>)>>,
+    /// What has been sent again this second: since when, and how many bytes.
+    repeated: Cell<(f64, usize)>,
 }
 
 impl Drop for Sender {
@@ -517,6 +550,12 @@ struct Remote {
     again: BTreeMap<u32, (f64, f64, u8)>,
     /// The keyframe now arriving, and since when.
     key_since: Option<(u32, f64)>,
+    /// A screen share's frames waiting for their turn to be decoded, and the
+    /// clock that says when that is.
+    pending: VecDeque<frames::Frame>,
+    playout: av_sync::Playout,
+    /// Whether any of them has been decoded.
+    begun: bool,
     /// Frames drawn, and a running mean of how long they waited (ms).
     shown: u64,
     hold: f64,
@@ -550,6 +589,9 @@ impl Remote {
             last: now_ms(),
             again: BTreeMap::new(),
             key_since: None,
+            pending: VecDeque::new(),
+            playout: av_sync::Playout::default(),
+            begun: false,
             shown: 0,
             hold: 0.0,
         })
@@ -588,6 +630,48 @@ impl Remote {
             }
         };
         now - since < KEY_PATIENCE_MS
+    }
+
+    /// Hand a frame to the decoder. False when it needs a keyframe first.
+    fn decode(&mut self, frame: &frames::Frame) -> bool {
+        // The capture time, in µs: it comes back out on the decoded
+        // VideoFrame, which is how the frame loop knows when to show it.
+        let ts = frame.capture as f64 * 1000.0;
+        // SAFETY: a live handle and a live slice for the call's duration.
+        let ok = unsafe {
+            js_dec_decode(self.dec.raw(), frame.data.as_ptr() as usize, frame.data.len(), frame.key as u32, ts, frame.codec as u32)
+        };
+        if ok == 0 {
+            self.assembler.reset();
+            self.pending.clear();
+        }
+        ok != 0
+    }
+
+    /// A screen share's turn of the frame loop: decode what is nearly due and
+    /// draw what is.
+    fn play_share(&mut self, sound: Option<av_sync::AudioClock>, now: f64) {
+        let Some(at) = self.playout.shows(sound, now, SHARE_DELAY_MS) else { return };
+        while let Some(frame) = self.pending.front() {
+            let due = frame.capture as f64 <= at + DECODE_AHEAD_MS;
+            // The very first is shown at once, to have something to look at.
+            if !due && self.begun && self.pending.len() <= PENDING_MOST {
+                break;
+            }
+            let frame = self.pending.pop_front().expect("just seen");
+            self.begun = true;
+            if !self.decode(&frame) {
+                break;
+            }
+        }
+        // SAFETY: a live handle throughout.
+        let waiting = unsafe { js_dec_queued(self.dec.raw()) };
+        let n = (0..waiting).take_while(|&i| unsafe { js_dec_capture(self.dec.raw(), i) } <= at).count();
+        let n = if self.shown == 0 && waiting > 0 { n.max(1) } else { n };
+        if n > 0 {
+            unsafe { js_dec_show(self.dec.raw(), n as u32) };
+            self.shown += 1;
+        }
     }
 
     /// Draw whatever is due now.
@@ -666,7 +750,11 @@ impl Video {
             let now = now_ms();
             let clocks = shared.clocks.borrow();
             for (&(sender, track), remote) in shared.remotes.borrow_mut().iter_mut() {
-                remote.show_due(clocks.for_video(sender, track), now);
+                if track == TRACK_SCREEN {
+                    remote.play_share(clocks.own(sender, track), now);
+                } else {
+                    remote.show_due(clocks.for_video(sender, track), now);
+                }
             }
         });
         *video.0.frames.borrow_mut() = Some(frames);
@@ -849,7 +937,7 @@ impl Video {
     ) -> Result<(), String> {
         // A new track starts at its ceiling, or as near as bitrate control
         // starts it (`call_rate`'s START_MOST); that moves it from there.
-        let bitrate = max.min(5_000_000);
+        let bitrate = max.min(3_500_000);
         let mode = if track != TRACK_SCREEN { 0 } else if self.0.screen_smooth.get() { 2 } else { 1 };
         let handle = Rc::new(Cell::new(0u32));
         let wake = {
@@ -878,6 +966,7 @@ impl Video {
                 key_gap: if track == TRACK_SCREEN { SCREEN_KEY_GAP_MS } else { KEY_GAP_MS },
                 broken: Cell::new(false),
                 sent: RefCell::new(VecDeque::new()),
+                repeated: Cell::new((f64::NEG_INFINITY, 0)),
             },
         );
         Ok(())
@@ -961,6 +1050,7 @@ impl Video {
         // SAFETY: a live handle.
         let codec = self.0.senders.borrow().get(&TRACK_SCREEN).map(|t| unsafe { js_enc_codec(t.enc.raw()) }).unwrap_or(0);
         (s.screen_codec, s.screen_hardware) = ((codec & 7) as u8, codec & 8 != 0);
+        s.share_delay_ms = self.0.remotes.borrow().iter().filter(|((_, t), _)| *t == TRACK_SCREEN).filter_map(|(_, r)| r.playout.delay()).fold(0.0, f64::max);
         s
     }
 
@@ -988,19 +1078,21 @@ impl Video {
         let remote = remotes.get_mut(&key).expect("opened above");
         remote.last = now_ms();
         for frame in remote.assembler.push(fragment) {
-            // The capture time, in µs: it comes back out on the decoded
-            // VideoFrame, which is how the frame loop knows when to show it.
-            let ts = frame.capture as f64 * 1000.0;
-            // SAFETY: a live handle and a live slice for the call's duration.
-            let ok = unsafe {
-                js_dec_decode(remote.dec.raw(), frame.data.as_ptr() as usize, frame.data.len(), frame.key as u32, ts, frame.codec as u32)
-            };
-            if ok == 0 {
-                remote.assembler.reset();
+            if key.1 == TRACK_SCREEN {
+                remote.playout.arrived(frame.capture as f64, now_ms());
+                remote.pending.push_back(frame);
+            } else if !remote.decode(&frame) {
                 break;
             }
         }
         let now = now_ms();
+        // The frame loop does not run in a hidden tab.
+        while remote.pending.len() > PENDING_MOST {
+            let frame = remote.pending.pop_front().expect("more than none");
+            if !remote.decode(&frame) {
+                break;
+            }
+        }
         let again = remote.ask_again(now);
         if !again.is_empty() {
             (self.0.control)(Again { target: from, track: key.1, frames: again }.to_text());
@@ -1072,13 +1164,23 @@ impl Video {
         let Some(sender) = senders.get(&asked.track) else { return };
         let sent = sender.sent.borrow();
         let mut queue = self.0.queue.clone();
+        // On a link that is full, sending again what it lost only fills it
+        // further: no more than a share of what we send at all.
+        let now = now_ms();
+        let most = (sender.bitrate.get() as usize / 8 * 2 / 5).max(REPEAT_LEAST);
+        let (since, mut spent) = match sender.repeated.get() {
+            (since, spent) if now - since < 1_000.0 => (since, spent),
+            _ => (now, 0),
+        };
         for (frame, pieces) in &asked.frames {
             let Some((_, kept)) = sent.iter().find(|(n, _)| n == frame) else { continue };
             let wanted = kept.iter().enumerate().filter(|(i, _)| pieces.is_empty() || pieces.contains(&(*i as u16)));
             for (_, piece) in wanted.take(call_proto::relay::AGAIN_MAX) {
-                if queue.try_send(piece.clone()).is_err() {
+                if spent >= most || queue.try_send(piece.clone()).is_err() {
                     return;
                 }
+                spent += piece.len();
+                sender.repeated.set((since, spent));
             }
         }
     }
@@ -1149,6 +1251,15 @@ fn send_frame(shared: &Rc<Shared>, track: u8, key: bool, layer: u8, codec: u8, c
         }
         return;
     }
+    if pieces.is_none() && !key && Video(shared.clone()).everyone_shows().1 {
+        // Only a keyframe may be this big.
+        drop(stats);
+        if let Some(sender) = shared.senders.borrow().get(&track) {
+            sender.broken.set(true);
+            sender.key();
+        }
+        return;
+    }
     if pieces.is_none() {
         // More pieces than a frame can have. Asking again gets another as
         // big, so ask for a smaller picture.
@@ -1156,7 +1267,7 @@ fn send_frame(shared: &Rc<Shared>, track: u8, key: bool, layer: u8, codec: u8, c
             // SAFETY: a live handle.
             if unsafe { js_enc_shrink(sender.enc.raw()) } == 1 {
                 sender.broken.set(true);
-                log(&format!("[call-video] a {} kB frame is too big to send: encoding smaller", data.len() / 1000));
+                log(&format!("[call-video] a {} kB frame is too big to send: encoding smaller{}", data.len() / 1000, if key { "" } else { " (not a keyframe)" }));
                 return;
             }
         }

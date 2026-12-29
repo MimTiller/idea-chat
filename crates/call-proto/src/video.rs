@@ -60,13 +60,14 @@ pub const CODEC_H264: u8 = 1;
 pub const CODEC_AV1: u8 = 2;
 pub const CODEC_VP9: u8 = 3;
 /// How many complete frames may wait behind a missing one before it is
-/// written off. Half a second at 30 fps: what was lost is asked for again
+/// written off. Most of a second at 30 fps, which a screen share is shown
+/// behind anyway: what was lost is asked for again
 /// ([`Assembler::missing`]) and takes a round trip or two to come, which is
 /// still far less than a keyframe costs.
-const GAP_FRAMES: usize = 15;
+const GAP_FRAMES: usize = 24;
 /// How far behind the newest frame an incomplete one may sit before it is
 /// dropped, so a lost piece does not keep its frame's other pieces forever.
-const STALE_FRAMES: u32 = 30;
+const STALE_FRAMES: u32 = 45;
 /// Decoded frames remembered, for what later frames need. Layer 0 at a
 /// quarter of 24 fps reaches back four frames; this is plenty.
 const REMEMBERED: usize = 64;

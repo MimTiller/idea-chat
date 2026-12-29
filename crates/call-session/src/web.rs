@@ -484,11 +484,11 @@ fn spawn_rate(
             if stats_wanted() {
                 let v = video.stats();
                 log(&format!(
-                    "[call-stats] {:.0} sharing {}x{} codec {}{} | plan {}k {:?} | loss of us {:?} | rtt {:?} | unsent {} dropped {} | down {} up {} | we lose {}",
+                    "[call-stats] {:.0} sharing {}x{} codec {}{} | plan {}k {:?} | loss of us {:?} | rtt {:?} | unsent {} dropped {} | down {} up {} | we lose {} | watching {:.0} ms behind",
                     signals.now_ms / 1000.0, v.screen_width, v.screen_height, v.screen_codec,
                     if v.screen_hardware { " hardware" } else { "" }, plan.video_bps / 1000, plan.why, controller.borrow().loss(signals.now_ms),
                     signals.rtt_ms.map(|r| r.round()), stats.borrow().unsent, v.frames_dropped,
-                    traffic.borrow().video_down, traffic.borrow().video_up, told,
+                    traffic.borrow().video_down, traffic.borrow().video_up, told, v.share_delay_ms,
                 ));
             }
         }
