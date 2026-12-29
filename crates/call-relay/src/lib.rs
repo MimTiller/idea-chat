@@ -409,7 +409,7 @@ fn expires(g: &Grant) -> String {
 async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAddr) {
     // Counted and reported every few seconds rather than logged one by one: a
     // voice call is fifty datagrams a second per person.
-    let (mut count, mut dropped, mut since) = (0u64, 0u64, std::time::Instant::now());
+    let (mut count, mut dropped, mut refused, mut since) = (0u64, 0u64, 0u64, std::time::Instant::now());
     // For `Config::loss`: a cheap generator, seeded per connection.
     let mut dice = (id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut roll = move || {
@@ -422,7 +422,10 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
         let event = link.recv().await;
         if since.elapsed() >= Duration::from_secs(5) && count + dropped > 0 {
             println!("[relay] #{id}: {count} datagrams forwarded, {dropped} dropped in the last {:.0?}", since.elapsed());
-            (count, dropped, since) = (0, 0, std::time::Instant::now());
+            if refused > 0 {
+                println!("[relay] #{id}: {refused} of those could not be sent on (too big for the path, or the link is gone)");
+            }
+            (count, dropped, refused, since) = (0, 0, 0u64, std::time::Instant::now());
         }
         match event {
             Event::Data(bytes) => {
@@ -477,7 +480,7 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
                 };
                 count += 1;
                 for link in targets {
-                    let _ = link.send(&out).await;
+                    refused += link.send(&out).await.is_err() as u64;
                 }
             }
             Event::Control(text) => match ToRelay::parse(&text) {

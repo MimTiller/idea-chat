@@ -291,8 +291,11 @@ struct Pieces {
     got: u32,
 }
 
-/// A frame this many behind the newest has had all the time it will get.
-const SETTLE_FRAMES: u32 = 3;
+/// A frame this many behind the newest has had all the time it will get: half
+/// a second at 30 a second. Late is not lost — a stalled Wi-Fi or a piece sent
+/// again arrives well inside this, and calling it lost cuts the picture for
+/// nothing.
+const SETTLE_FRAMES: u32 = 15;
 
 #[derive(Debug)]
 struct Window {
@@ -437,6 +440,8 @@ pub struct Throttle {
     clear_ms: f64,
     /// When it last stepped up.
     stepped_up: f64,
+    /// Whether the report before this one was bad too.
+    bad: bool,
 }
 
 impl Default for Throttle {
@@ -447,6 +452,7 @@ impl Default for Throttle {
             clear_since: None,
             clear_ms: THROTTLE_CLEAR_MS,
             stepped_up: f64::NEG_INFINITY,
+            bad: false,
         }
     }
 }
@@ -460,9 +466,11 @@ impl Throttle {
     /// when it changes.
     pub fn observe(&mut self, loss: f64, now_ms: f64) -> Option<u8> {
         let before = self.level;
+        // One bad second is a stall, and it is over; two are a link that is full.
+        let again = std::mem::replace(&mut self.bad, loss > THROTTLE_LOSS);
         if loss > THROTTLE_LOSS {
             self.clear_since = None;
-            if self.level < THROTTLE_MAX && now_ms - self.changed >= THROTTLE_STEP_MS {
+            if again && self.level < THROTTLE_MAX && now_ms - self.changed >= THROTTLE_STEP_MS {
                 if now_ms - self.stepped_up < THROTTLE_RELAPSE_MS {
                     self.clear_ms = (self.clear_ms * 2.0).min(THROTTLE_CLEAR_MAX_MS);
                 }
@@ -717,6 +725,7 @@ mod tests {
     fn a_throttle_steps_down_on_loss_and_back_up_once_clear() {
         let mut t = Throttle::default();
         assert_eq!(t.observe(0.0, 0.0), None);
+        assert_eq!(t.observe(0.3, 1_000.0), None, "one bad second is let pass");
         assert_eq!(t.observe(0.3, 2_000.0), Some(1));
         assert_eq!(t.observe(0.3, 3_000.0), None, "the last step has not had time to show");
         assert_eq!(t.observe(0.3, 4_000.0), Some(2));
@@ -807,8 +816,13 @@ mod tests {
                 m.observe_video(1, 0, f, 4);
             }
         }
-        // Seven frames settled (0..=6): 28 pieces, 4 lost.
-        assert_eq!(m.window(), vec![(1, 142)], "the worse of the audio (none lost) and the video");
+        // The rest of a second, so that nine of those are settled: 36 pieces, 4 lost.
+        for f in 10..10 + SETTLE_FRAMES - 1 {
+            for _ in 0..4 {
+                m.observe_video(1, 0, f, 4);
+            }
+        }
+        assert_eq!(m.window(), vec![(1, 111)], "the worse of the audio (none lost) and the video");
     }
 
     #[test]
@@ -816,7 +830,7 @@ mod tests {
         let mut m = LossMeter::default();
         // A camera and a screen share, numbering their frames independently;
         // the screen's odd frames held back by a relay, never seen at all.
-        for f in 0..12u32 {
+        for f in 0..24u32 {
             m.observe_video(2, 0, f, 1);
             if f % 2 == 0 {
                 m.observe_video(2, 1, f, 1);

@@ -231,6 +231,8 @@ async fn a_throttling_relay_holds_back_layers_from_a_losing_download() {
 
     // Bob says he is losing 30% of alice — and the relay saw none of it go
     // missing on the way in, so it is his download.
+    // Twice: one bad second is a stall that has passed.
+    bob.control(&LossReport(vec![(alice_id, 300)]).to_text()).await.unwrap();
     bob.control(&LossReport(vec![(alice_id, 300)]).to_text()).await.unwrap();
     assert_eq!(control(&bob, |m| matches!(m, FromRelay::Throttled(_))).await, Some(FromRelay::Throttled(1)));
     assert!(!gets_through(&alice, &bob, &layer(2)).await, "the top layer is held back");
