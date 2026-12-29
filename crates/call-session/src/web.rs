@@ -83,6 +83,9 @@ pub struct Roster {
     /// is heard at the wrong level for their first word.
     pub gains: HashMap<String, f32>,
     pub default_gain: f32,
+    /// How loud the sound of a user's screen share is beside their voice, by
+    /// name: 1.0 as loud, and so for anyone not named here.
+    pub share_gains: HashMap<String, f32>,
     /// Who is talking, as each says of themselves ([`Announce::Speaking`]).
     pub speaking: HashSet<u32>,
     /// Relay numbers whose media we cannot play: with a key, theirs does not
@@ -105,6 +108,11 @@ impl Roster {
     /// Our gain on relay number `id`.
     pub fn gain_of(&self, id: u32) -> f32 {
         self.names.get(&id).and_then(|u| self.gains.get(u)).copied().unwrap_or(self.default_gain)
+    }
+
+    /// Our gain on the sound of relay number `id`'s screen share.
+    pub fn share_gain_of(&self, id: u32) -> f32 {
+        self.gain_of(id) * self.names.get(&id).and_then(|u| self.share_gains.get(u)).copied().unwrap_or(1.0)
     }
 }
 
@@ -334,9 +342,22 @@ impl Call {
         }
     }
 
+    /// Our gain on the sound of a person's screen share, on top of the one on
+    /// the person: now, and on any they start later.
+    pub fn set_share_volume(&self, user: &str, gain: f32) {
+        let ids = {
+            let mut r = self.roster.borrow_mut();
+            r.share_gains.insert(user.to_string(), gain);
+            r.ids_of(user)
+        };
+        for id in ids {
+            self.volumes.set(id, call_proto::TRACK_SCREEN, self.roster.borrow().share_gain_of(id));
+        }
+    }
+
     fn set_volume_both(&self, id: u32, gain: f32) {
         self.volumes.set(id, call_proto::TRACK_MAIN, gain);
-        self.volumes.set(id, call_proto::TRACK_SCREEN, gain);
+        self.volumes.set(id, call_proto::TRACK_SCREEN, self.roster.borrow().share_gain_of(id));
     }
 
     /// Whether our media is end-to-end encrypted — sealed with the room key
@@ -735,13 +756,13 @@ fn spawn_receive(
                         // Named before any of their audio is forwarded: their
                         // level applies from the first packet.
                         FromRelay::Named { id, ref user } => {
-                            let gain = {
+                            let (gain, share) = {
                                 let mut r = roster.borrow_mut();
                                 r.names.insert(id, user.clone());
-                                r.gain_of(id)
+                                (r.gain_of(id), r.share_gain_of(id))
                             };
                             volumes.set(id, call_proto::TRACK_MAIN, gain);
-                            volumes.set(id, call_proto::TRACK_SCREEN, gain);
+                            volumes.set(id, call_proto::TRACK_SCREEN, share);
                         }
                         // What someone loses of everyone: ours is bitrate
                         // control's, and none of it is news for the page.
