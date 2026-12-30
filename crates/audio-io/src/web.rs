@@ -479,10 +479,10 @@ impl Output {
         // which is what used to make a large prime necessary — so what is left
         // is purely "how bursty is whoever is feeding this".
         let cushion = config.cushion_frames.unwrap_or(block_frames).max(block_frames);
-        let node = node(&ctx, "audio-io-output", 0, 1, channels, &[(
-            "primeFrames",
-            cushion as f64,
-        )])?;
+        let node = node(&ctx, "audio-io-output", 0, 1, channels, &[
+            ("primeFrames", cushion as f64),
+            ("elastic", if config.elastic { 1.0 } else { 0.0 }),
+        ])?;
         node.connect_with_audio_node(&ctx.destination())
             .map_err(|e| js_error("connect(output -> destination)", e))?;
 

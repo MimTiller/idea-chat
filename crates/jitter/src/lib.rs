@@ -403,6 +403,15 @@ impl<D: Decode> Buffer<D> {
         false
     }
 
+    /// Whether a frame can be pulled ahead of its time: the next packet is
+    /// here, or it is missing while more than `patience` after it are, and is
+    /// not worth waiting for. For a consumer with a queue of its own, which
+    /// wants everything as soon as it can be had.
+    pub fn ready(&self, patience: usize) -> bool {
+        let next = self.slots.front().is_some_and(|s| Some(s.seq) == self.next);
+        self.playing && (next || self.slots.len() > patience)
+    }
+
     /// Begin again at `seq`, keeping nothing.
     ///
     /// Everything held belongs to a stream that has ended, and every measurement
@@ -521,6 +530,30 @@ mod tests {
 
     fn buffer() -> Buffer<Pcm> {
         Buffer::new(Tuning::default(), Pcm::new(RATE, 1, FRAME), RATE, 1)
+    }
+
+    #[test]
+    fn what_is_here_can_be_had_ahead_and_a_gap_is_waited_for_a_little() {
+        let mut b = buffer();
+        let mut out = vec![0.0f32; FRAME];
+        let mut had = 0;
+        let mut push = |b: &mut Buffer<Pcm>, seq: u32| {
+            let _ = b.push(seq, &payload(seq), seq as f64 * 10.0);
+            let before = had;
+            while b.ready(2) {
+                b.pull(&mut out);
+                had += 1;
+            }
+            had - before
+        };
+        // Two fill it, and then each is had as it comes.
+        assert_eq!([0, 1, 2, 3].map(|seq| push(&mut b, seq)), [0, 2, 1, 1]);
+        // 4 comes after 6: nothing was given up.
+        assert_eq!([5, 6, 4].map(|seq| push(&mut b, seq)), [0, 0, 3]);
+        assert_eq!(b.stats().concealed, 0);
+        // 7 never does: it is made up once three after it are here.
+        assert_eq!([8, 9, 10].map(|seq| push(&mut b, seq)), [0, 0, 4]);
+        assert_eq!((b.stats().concealed, b.stats().late), (1, 0));
     }
 
     /// Run `packets` through a buffer whose arrivals follow `arrival`, pulling

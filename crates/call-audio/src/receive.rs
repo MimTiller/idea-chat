@@ -156,9 +156,18 @@ impl Receiver {
 const SHARE_CUSHION_MS: u32 = 500;
 const SHARE_BUFFER_MS: f32 = 200.0;
 
+/// What an elastic queue starts a voice with. It is more where that was not
+/// enough. Held in the page instead it helps nobody: a page that is busy for a
+/// moment cannot hand it over.
+const VOICE_CUSHION_MS: u32 = 80;
+/// How many packets may come before one that is missing is given up.
+const REORDER: usize = 2;
+
 /// One person we can hear.
 struct Peer {
     output: audio_io::Output,
+    /// Handed over as it comes, not as it is due.
+    ahead: bool,
     /// Our gain on this stream — see [`Volumes`]. Ramps and limits.
     fader: voice_dsp::Fader,
     buffer: jitter::Buffer<audio_codec::Decoder>,
@@ -171,13 +180,18 @@ impl Peer {
     /// `gain` is applied from the first sample: someone turned down before
     /// they arrived must not be loud for the word that announced them.
     async fn open(rate: u32, gain: f32, share: bool) -> Result<Peer, String> {
+        let ahead = audio_io::ELASTIC && !share;
         let decoder = audio_codec::Decoder::new(FRAME, rate, 1).map_err(|e| e.to_string())?;
         let output = audio_io::Output::open(audio_io::OutputConfig {
             channels: 1,
             // Two packets of cushion: the producer hands over a frame at an
             // instant and then nothing for 20 ms, and a cushion of exactly one
             // touches empty on every cycle.
-            cushion_frames: Some(if share { SHARE_CUSHION_MS } else { 2 * FRAME.ms() } * audio_io::PREFERRED_RATE / 1000),
+            //
+            // Where the output's queue is elastic a voice is handed over as
+            // soon as it is here, and all that is held back is held there.
+            cushion_frames: Some(if share { SHARE_CUSHION_MS } else if ahead { VOICE_CUSHION_MS } else { 2 * FRAME.ms() } * audio_io::PREFERRED_RATE / 1000),
+            elastic: ahead,
             ..Default::default()
         })
         .await
@@ -192,7 +206,7 @@ impl Peer {
         // counted as a backlog.
         let clock = jitter::Clock::new(buffer.frame_ms(), MAX_CATCHUP, now_ms());
         let frame = vec![0.0; buffer.frame()];
-        Ok(Peer { output, fader: voice_dsp::Fader::new(rate, gain), buffer, clock, rate, frame })
+        Ok(Peer { ahead, output, fader: voice_dsp::Fader::new(rate, gain), buffer, clock, rate, frame })
     }
 
     /// What capture time is coming out of the speakers now, given that the
@@ -218,9 +232,13 @@ impl Peer {
     /// and after it (what we actually hear).
     fn feed(&mut self, seq: u32, opus: &[u8], now: f64, gain: f32) -> (f32, f32) {
         let _ = self.buffer.push(seq, opus, now);
-        let due = self.clock.due(now);
-        let mut pcm = Vec::with_capacity(due * self.frame.len());
+        let due = if self.ahead { 0 } else { self.clock.due(now) };
+        let mut pcm = Vec::with_capacity(due.max(1) * self.frame.len());
         for _ in 0..due {
+            self.buffer.pull(&mut self.frame);
+            pcm.extend_from_slice(&self.frame);
+        }
+        while self.ahead && self.buffer.ready(REORDER) {
             self.buffer.pull(&mut self.frame);
             pcm.extend_from_slice(&self.frame);
         }

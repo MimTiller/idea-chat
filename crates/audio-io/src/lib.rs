@@ -156,7 +156,15 @@ pub struct OutputConfig {
     /// next one, and a cushion smaller than that gap runs dry between every
     /// pair of packets.
     pub cushion_frames: Option<u32>,
+    /// The producer hands over what it has as soon as it has it, however far
+    /// ahead, and the queue is what rides out its pauses: it keeps as much as
+    /// running dry has shown to be needed, and gives back the rest in silence.
+    /// See [`ELASTIC`] for where there is such a queue.
+    pub elastic: bool,
 }
+
+/// Whether an output here can be [`OutputConfig::elastic`].
+pub const ELASTIC: bool = cfg!(target_arch = "wasm32");
 
 impl Default for OutputConfig {
     fn default() -> OutputConfig {
@@ -165,6 +173,7 @@ impl Default for OutputConfig {
             channels: 1,
             latency: Latency::Interactive,
             cushion_frames: None,
+            elastic: false,
         }
     }
 }
