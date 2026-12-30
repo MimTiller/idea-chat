@@ -181,14 +181,72 @@ pub struct Leveler {
     known: bool,
     /// Whether the gain got to where it should be, which ends the learning.
     there: bool,
-    /// Whether what it hears now is a voice, by who knows better.
-    listens: bool,
     /// Cached from `cfg` so the hot loop does no `powf`.
     target_lin: f32,
     gate_mean_square: f32,
     min_gain: f32,
     max_gain: f32,
     ceiling: f32,
+}
+
+/// How far a microphone can be turned up before its peaks are near the top,
+/// whatever it is that it hears.
+///
+/// The suppression goes by how loud a voice is as well as by what it sounds
+/// like: one at -50 dBFS it takes for the room. So it is given everything
+/// loud, and what that took is taken back after it. The leveller cannot do
+/// this: it waits for a voice, and none would come through.
+pub struct Headroom {
+    peak: f32,
+}
+
+/// Where the peaks may come to, how much it is turned up at most, and how fast
+/// it comes back up after something loud, dB a second.
+const PEAKS_DB: f32 = -6.0;
+const HEADROOM_MOST_DB: f32 = 24.0;
+const HEADROOM_BACK_DB: f32 = 4.0;
+
+impl Default for Headroom {
+    fn default() -> Headroom {
+        Headroom { peak: db_to_lin(PEAKS_DB - HEADROOM_MOST_DB) }
+    }
+}
+
+impl Headroom {
+    /// The gain for `samples`, in dB, 0 or more.
+    pub fn hear(&mut self, samples: &[f32], rate: u32) -> f32 {
+        let secs = samples.len() as f32 / rate.max(1) as f32;
+        let now = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+        self.peak = (self.peak * db_to_lin(-HEADROOM_BACK_DB * secs)).max(now).max(1.0e-6);
+        (PEAKS_DB - 20.0 * self.peak.log10()).clamp(0.0, HEADROOM_MOST_DB)
+    }
+}
+
+/// Puts a gain on that a [`Leveler`] elsewhere decides, without a step, and
+/// nothing over the top.
+pub struct Riser {
+    gain: Option<f32>,
+    limit: f32,
+    ease: f32,
+    let_go: f32,
+}
+
+impl Riser {
+    pub fn new(rate: u32) -> Riser {
+        Riser { gain: None, limit: 1.0, ease: coefficient(10.0, rate), let_go: coefficient(120.0, rate) }
+    }
+
+    pub fn process(&mut self, samples: &mut [f32], gain_db: f32) {
+        let (to, top) = (db_to_lin(gain_db), db_to_lin(-1.0));
+        let mut gain = self.gain.unwrap_or(to);
+        for s in samples {
+            gain = to + (gain - to) * self.ease;
+            let up = *s * gain;
+            self.limit = (1.0 + (self.limit - 1.0) * self.let_go).min(top / up.abs().max(top));
+            *s = up * self.limit;
+        }
+        self.gain = Some(gain);
+    }
 }
 
 /// One-pole smoothing coefficient for a time constant, at a sample rate.
@@ -203,7 +261,7 @@ fn coefficient(tau_ms: f32, rate: u32) -> f32 {
 }
 
 /// Seconds of speech after which the gain is taken for settled.
-const SETTLED_SECS: u64 = 6;
+const SETTLED_SECS: u64 = 3;
 /// This near what it should be, 2 dB.
 const NEAR: f32 = 1.26;
 /// The room, before it was heard.
@@ -259,7 +317,6 @@ impl Leveler {
             settled: SETTLED_SECS * rate as u64,
             known: false,
             there: false,
-            listens: true,
             target_lin,
             gate_mean_square: gate_lin * gate_lin,
             min_gain: db_to_lin(cfg.min_gain_db),
@@ -277,12 +334,6 @@ impl Leveler {
         self
     }
 
-    /// Whether what comes next is a voice to learn from. The gain stays where
-    /// it is through what is not, a keyboard say.
-    pub fn listen(&mut self, voice: bool) {
-        self.listens = voice;
-    }
-
     /// The gain, in dB, once enough speech was heard for it to say something
     /// of the microphone.
     pub fn settled_db(&self) -> Option<f32> {
@@ -296,56 +347,67 @@ impl Leveler {
         20.0 * self.gain.log10()
     }
 
+    /// Hear `samples` and move the gain, without putting it on them: they are
+    /// as the microphone has them, and who applies the gain is elsewhere.
+    pub fn learn(&mut self, samples: &[f32]) {
+        for x in samples {
+            self.learn_one(*x);
+        }
+    }
+
+    fn learn_one(&mut self, x: f32) {
+
+        // 1. Is anyone speaking right now? The fast detector answers in
+        //    milliseconds, which is the whole reason it exists.
+        let energy = x * x;
+        self.fast_mean_square =
+            self.fast_mean_square * self.fast_coef + energy * (1.0 - self.fast_coef);
+
+        // 2. If so, track how loud they have been and move the gain toward
+        //    what would put that on target. If not, everything freezes —
+        //    see the module docs on why the slow detector must not be left
+        //    running through a silence. `sqrt` of a smoothed mean square is
+        //    the RMS; comparing squares keeps the gate out of the square
+        //    root's way.
+        if self.fast_mean_square < self.floor_mean_square {
+            self.floor_mean_square = self.fast_mean_square
+                + (self.floor_mean_square - self.fast_mean_square) * self.floor_fall_coef;
+        } else {
+            self.floor_mean_square = (self.floor_mean_square * self.floor_rise)
+                .min(self.fast_mean_square)
+                .max(self.gate_mean_square);
+        }
+        let gate = self.gate_mean_square.max(self.floor_mean_square * self.floor_margin);
+        if self.fast_mean_square > gate {
+            self.heard += 1;
+            // From the target up at first, when there is no level so far.
+            let most = self.mean_square.max(self.target_lin * self.target_lin * 0.1) * self.surge;
+            // The first of an unknown voice is averaged over what there is of
+            // it, rather than away from a level nobody had.
+            let keep = if self.known { self.env_coef } else { self.env_coef.min(1.0 - 1.0 / (self.heard as f32 + self.first)) };
+            self.mean_square = self.mean_square * keep + energy.min(most) * (1.0 - keep);
+            let rms = self.mean_square.sqrt();
+            let desired = (self.target_lin / rms).clamp(self.min_gain, self.max_gain);
+            // Toward a SMALLER gain is the attack, a little the quicker of
+            // the two.
+            self.there |= self.heard >= self.settled && (desired / self.gain).max(self.gain / desired) < NEAR;
+            let coef = if self.known || self.there {
+                self.settled_coef
+            } else if desired < self.gain {
+                self.attack_coef
+            } else {
+                self.release_coef
+            };
+            self.gain = desired + (self.gain - desired) * coef;
+        }
+    }
+
     /// Level `samples` in place. Mono is assumed, which is what both
     /// suppression paths emit.
     pub fn process(&mut self, samples: &mut [f32]) {
         for sample in samples.iter_mut() {
             let x = *sample;
-
-            // 1. Is anyone speaking right now? The fast detector answers in
-            //    milliseconds, which is the whole reason it exists.
-            let energy = x * x;
-            self.fast_mean_square =
-                self.fast_mean_square * self.fast_coef + energy * (1.0 - self.fast_coef);
-
-            // 2. If so, track how loud they have been and move the gain toward
-            //    what would put that on target. If not, everything freezes —
-            //    see the module docs on why the slow detector must not be left
-            //    running through a silence. `sqrt` of a smoothed mean square is
-            //    the RMS; comparing squares keeps the gate out of the square
-            //    root's way.
-            if self.fast_mean_square < self.floor_mean_square {
-                self.floor_mean_square = self.fast_mean_square
-                    + (self.floor_mean_square - self.fast_mean_square) * self.floor_fall_coef;
-            } else {
-                self.floor_mean_square = (self.floor_mean_square * self.floor_rise)
-                    .min(self.fast_mean_square)
-                    .max(self.gate_mean_square);
-            }
-            let gate = self.gate_mean_square.max(self.floor_mean_square * self.floor_margin);
-            if self.listens && self.fast_mean_square > gate {
-                self.heard += 1;
-                // From the target up at first, when there is no level so far.
-                let most = self.mean_square.max(self.target_lin * self.target_lin * 0.1) * self.surge;
-                // The first of an unknown voice is averaged over what there is of
-                // it, rather than away from a level nobody had.
-                let keep = if self.known { self.env_coef } else { self.env_coef.min(1.0 - 1.0 / (self.heard as f32 + self.first)) };
-                self.mean_square = self.mean_square * keep + energy.min(most) * (1.0 - keep);
-                let rms = self.mean_square.sqrt();
-                let desired = (self.target_lin / rms).clamp(self.min_gain, self.max_gain);
-                // Toward a SMALLER gain is the attack, a little the quicker of
-                // the two.
-                self.there |= self.heard >= self.settled && (desired / self.gain).max(self.gain / desired) < NEAR;
-                let coef = if self.known || self.there {
-                    self.settled_coef
-                } else if desired < self.gain {
-                    self.attack_coef
-                } else {
-                    self.release_coef
-                };
-                self.gain = desired + (self.gain - desired) * coef;
-            }
-
+            self.learn_one(x);
             let amplified = x * self.gain;
 
             // 3. Ceiling. The average said nothing about this sample, so the
@@ -430,14 +492,33 @@ mod tests {
     }
 
     #[test]
-    fn what_is_not_a_voice_teaches_it_nothing() {
-        let mut level = Leveler::new(Leveling::default(), RATE);
-        level.listen(false);
-        level.process(&mut syllables(5.0, -5.0));
-        assert_eq!(level.gain_db(), 0.0);
-        level.listen(true);
-        level.process(&mut syllables(5.0, -5.0));
-        assert!(level.gain_db() < -5.0);
+    fn a_microphone_is_turned_up_as_far_as_its_peaks_allow() {
+        let gain = |db: f32| {
+            let mut room = Headroom::default();
+            syllables(3.0, db).chunks(480).fold(0.0, |_, b| room.hear(b, RATE))
+        };
+        assert_eq!(gain(-60.0), HEADROOM_MOST_DB);
+        assert_eq!(gain(-5.0), 0.0);
+        assert!((gain(-26.0) - 17.0).abs() < 2.0, "{:.1}", gain(-26.0));
+    }
+
+    /// Heard after the suppression and applied before it, some blocks late.
+    #[test]
+    fn what_it_learns_can_be_applied_elsewhere() {
+        for mic in [-50.0, -10.0] {
+            let mut x = syllables(15.0, mic);
+            let mut level = Leveler::new(Leveling::default(), RATE);
+            let mut riser = Riser::new(RATE);
+            let mut late = std::collections::VecDeque::from([0.0; 4]);
+            for b in x.chunks_mut(480) {
+                level.learn(b);
+                late.push_back(level.gain_db());
+                riser.process(b, late.pop_front().unwrap());
+            }
+            let on: Vec<f32> = x[RATE as usize * 10..].chunks(480).filter(|b| rms(b) > 0.01).flatten().copied().collect();
+            let want = if mic == -50.0 { -26.0 } else { -20.0 };
+            assert!((dbfs(rms(&on)) - want).abs() < 2.0, "a microphone at {mic}: {:.1}", dbfs(rms(&on)));
+        }
     }
 
     #[test]

@@ -231,6 +231,9 @@ impl Activity {
 struct Conditioner {
     rate: u32,
     declicker: voice_dsp::Declicker,
+    /// While voices are levelled.
+    leveler: Option<voice_dsp::Leveler>,
+    riser: voice_dsp::Riser,
     steadier: voice_dsp::Steadier,
     /// While sibilants are softened, and as it is asked for.
     deesser: Option<voice_dsp::Deesser>,
@@ -246,6 +249,8 @@ impl Conditioner {
         Conditioner {
             rate,
             declicker: voice_dsp::Declicker::new(voice_dsp::Transients::default(), rate),
+            leveler: None,
+            riser: voice_dsp::Riser::new(rate),
             steadier: voice_dsp::Steadier::new(voice_dsp::Steadiness::default(), rate),
             deesser: None,
             softener: voice_dsp::Softener::new(rate),
@@ -263,15 +268,36 @@ impl Conditioner {
         (level * 10f32.powf(-gain_db / 20.0), self.gate.is_open())
     }
 
+    /// What the leveller makes of `samples`, which have `gain_db` of it on them:
+    /// its gain from now on, and where that has settled.
+    fn learn(&mut self, samples: &[f32], stages: VoiceStages, gain_db: f32) -> (f32, Option<f32>) {
+        if !stages.level {
+            // Turned on again, it starts anew.
+            self.leveler = None;
+            return (0.0, None);
+        }
+        let rate = self.rate;
+        let start = f32::from(stages.start_gain_db);
+        let leveler = self.leveler.get_or_insert_with(|| voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate).starting_at(start));
+        let back = 10f32.powf(-gain_db / 20.0);
+        self.scratch.clear();
+        self.scratch.extend(samples.iter().map(|s| s * back));
+        leveler.learn(&self.scratch);
+        (leveler.gain_db(), leveler.settled_db())
+    }
+
     /// Declick, steady, de-ess and soften, expand, gate — in that order, each
     /// depending on the last: a keystroke steadied first would duck the
     /// sentence around it, and nothing after the expander may make anything
-    /// louder. The leveller is not here but before suppression, which takes a
-    /// very quiet voice for noise and cuts holes into it. `verdict` is the
+    /// louder. The leveller's gain is not put on here but before suppression,
+    /// which takes a very quiet voice for noise and cuts holes into it. `verdict` is the
     /// model's, which the expander needs (it abstains without one).
-    fn process(&mut self, samples: &[f32], stages: VoiceStages, verdict: Option<f32>) -> &[f32] {
+    /// `more_db` is what is left of the leveller's gain to put on, less than
+    /// nothing where the model was given it louder.
+    fn process(&mut self, samples: &[f32], stages: VoiceStages, verdict: Option<f32>, more_db: f32) -> &[f32] {
         self.scratch.clear();
         self.scratch.extend_from_slice(samples);
+        self.riser.process(&mut self.scratch, more_db);
         if stages.declick {
             self.declicker.process(&mut self.scratch);
         }
@@ -377,6 +403,9 @@ impl Sender {
         )));
         let muted = Rc::new(Cell::new(false));
         let voice = Rc::new(Cell::new(settings.voice));
+        if settings.voice.level {
+            stats.borrow_mut().level_gain_db = f32::from(settings.voice.start_gain_db);
+        }
         let (mic, mic_writer) = AudioStream::new();
         let SendSettings { processing, model, model_path, .. } = settings;
         let stage = build_stage(&mic, &packer, &voice, processing.suppression, model, model_path).await?;
@@ -670,11 +699,15 @@ async fn build_stage(
         let start = clock.borrow().next() as i64;
         let mut emitted: i64 = 0;
         let mut conditioner: Option<Conditioner> = None;
+        let with_model = input.is_some();
+        let mut raised = voice_dsp::Alignment::new(hops.max(1));
         let mut activity = Activity::new(input, hops);
         crate::local::subscribe(stream, move |f: &AudioFrame| {
             let stages = voice.get();
             let samples = f.samples;
-            let gain_db = packer.borrow().stats.borrow().level_gain_db;
+            // What it was turned up by when it went into the model.
+            let now = packer.borrow().stats.borrow().raised_db;
+            let gain_db = if with_model { raised.delay(now) } else { now };
             let (speaking, verdict) = activity.observe(samples, f.sample_rate, f.channels, gain_db);
             let frames = (samples.len() / f.channels.max(1) as usize) as i64;
             let conditioned = stages.any_after_stage() && f.channels == 1;
@@ -683,7 +716,7 @@ async fn build_stage(
                     conditioner = Some(Conditioner::new(f.sample_rate));
                 }
                 let c = conditioner.as_mut().expect("built above");
-                c.hear(samples, stages, gain_db)
+                (c.hear(samples, stages, gain_db), c.learn(samples, stages, gain_db))
             });
             let lookahead_ms = if conditioned {
                 (if stages.expand { voice_dsp::EXPANDER_LOOKAHEAD_MS } else { 0.0 })
@@ -692,10 +725,14 @@ async fn build_stage(
                 0.0
             };
             let delay = model_delay as i64 + (lookahead_ms / 1000.0 * f.sample_rate as f32) as i64;
+            let mut to_db = 0.0;
             {
                 let p = packer.borrow();
                 let mut s = p.stats.borrow_mut();
-                let (level, open) = heard.unwrap_or((0.0, true));
+                let ((level, open), (gain, settled)) = heard.unwrap_or(((0.0, true), (0.0, None)));
+                s.level_gain_db = gain;
+                to_db = gain;
+                s.settled_gain_db = settled;
                 s.level = level;
                 s.gated = !open;
                 s.speaking = speaking && open;
@@ -712,7 +749,7 @@ async fn build_stage(
                 packer.borrow_mut().push(samples, f.sample_rate, f.channels, capture);
                 return;
             }
-            let out = conditioner.as_mut().expect("built above").process(samples, stages, verdict);
+            let out = conditioner.as_mut().expect("built above").process(samples, stages, verdict, to_db - gain_db);
             packer.borrow_mut().push(out, f.sample_rate, 1, capture);
         })
     };
@@ -757,8 +794,11 @@ async fn open_capture(
     let mut clipping = voice_dsp::Clipping::default();
     // Then the voice is brought to one level, for the suppression as much as
     // for the others: of a voice at -45 dBFS the model cuts out one word part
-    // in fifteen, of the same one at -30 none.
-    let mut leveler: Option<(voice_dsp::Leveler, u32)> = None;
+    // in fifteen, of the same one at -30 none. How much it takes is learned
+    // from what comes out of the suppression (`Conditioner::hear`): here the
+    // room is still in it, and a quiet voice hardly over it.
+    let mut headroom = voice_dsp::Headroom::default();
+    let mut riser: Option<(voice_dsp::Riser, u32)> = None;
     let mut leveled: Vec<f32> = Vec::new();
     // The mic's own latency, once the track reports it: capture times are when
     // the sound happened, not when the browser handed it over.
@@ -799,28 +839,18 @@ async fn open_capture(
                 stats.borrow_mut().hum_notches = 0;
                 pcm
             };
-            let stages = voice.get();
-            let pcm = if stages.level && channels == 1 {
-                if leveler.as_ref().map(|(_, r)| *r != rate).unwrap_or(true) {
-                    let new = voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate);
-                    leveler = Some((new.starting_at(f32::from(stages.start_gain_db)), rate));
+            let pcm = if voice.get().any_after_stage() && channels == 1 {
+                if riser.as_ref().map(|(_, r)| *r != rate).unwrap_or(true) {
+                    riser = Some((voice_dsp::Riser::new(rate), rate));
                 }
-                let l = &mut leveler.as_mut().expect("built above").0;
-                let mut s = stats.borrow_mut();
-                // The model's word on what it heard last, if there is a model.
-                l.listen(s.model_gain_db.is_none_or(|gain| gain > VERDICT_DB));
                 leveled.clear();
                 leveled.extend_from_slice(pcm);
-                l.process(&mut leveled);
-                s.level_gain_db = l.gain_db();
-                s.settled_gain_db = l.settled_db();
+                let gain_db = headroom.hear(pcm, rate).max(stats.borrow().level_gain_db);
+                stats.borrow_mut().raised_db = gain_db;
+                riser.as_mut().expect("built above").0.process(&mut leveled, gain_db);
                 &leveled[..]
             } else {
-                // Turned on again, it starts anew.
-                leveler = None;
-                let mut s = stats.borrow_mut();
-                s.level_gain_db = 0.0;
-                s.settled_gain_db = None;
+                stats.borrow_mut().raised_db = 0.0;
                 pcm
             };
             // On web this runs the stage — and the model — inline, so timing

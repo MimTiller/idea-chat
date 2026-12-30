@@ -66,7 +66,7 @@ pub use soften::Softener;
 pub use steady::{Steadier, Steadiness};
 pub use hum::{Dehum, Hum, Mains};
 pub use meter::{hold_peak, FALL_SECS};
-pub use level::{Leveler, Leveling};
+pub use level::{Headroom, Leveler, Leveling, Riser};
 pub use residual::{Expander, Residual};
 /// How far each stage delays the signal, for anyone who has to account for
 /// where a sample ends up in time — lip sync, for one. Both run their delay
