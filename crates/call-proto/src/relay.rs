@@ -384,9 +384,55 @@ impl Again {
     }
 }
 
+/// Whose shared screens a client is watching: `want #N,N/N` — the relay
+/// numbers to send it the pictures of, and those to send it the sound of. The
+/// relay keeps it and passes it to nobody. A client that has never said is
+/// sent everything, as one from before there was anything to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Want {
+    pub shown: Vec<u32>,
+    pub heard: Vec<u32>,
+}
+
+/// The most numbers either list of a [`Want`] may have.
+pub const WANT_MAX: usize = 64;
+
+impl Want {
+    pub fn to_text(&self) -> String {
+        let list = |ids: &[u32]| ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        format!("want #{}/{}", list(&self.shown), list(&self.heard))
+    }
+
+    pub fn parse(text: &str) -> Option<Want> {
+        let (shown, heard) = text.strip_prefix("want #")?.split_once('/')?;
+        let list = |s: &str| {
+            let ids = s.split(',').filter(|n| !n.is_empty()).map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?;
+            (ids.len() <= WANT_MAX).then_some(ids)
+        };
+        Some(Want { shown: list(shown)?, heard: list(heard)? })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_watched_round_trips() {
+        let w = Want { shown: vec![3, 5], heard: vec![3] };
+        assert_eq!(w.to_text(), "want #3,5/3");
+        assert_eq!(Want::parse(&w.to_text()), Some(w));
+        assert_eq!(Want::default().to_text(), "want #/");
+        assert_eq!(Want::parse("want #/"), Some(Want::default()), "nothing at all is something to say");
+        assert_eq!(Want::parse("want #x/"), None);
+        let greedy = Want { shown: (0..=WANT_MAX as u32).collect(), heard: vec![] };
+        assert_eq!(Want::parse(&greedy.to_text()), None);
+        assert_eq!(ToRelay::parse(&w_text()), ToRelay::Say(w_text()), "an old relay passes it on, unread");
+    }
+
+    fn w_text() -> String {
+        Want { shown: vec![1], heard: vec![] }.to_text()
+    }
 
     #[test]
     fn asking_again_round_trips() {

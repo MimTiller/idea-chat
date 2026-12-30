@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use call_auth::{Gate, Grant, Outcome};
-use call_proto::relay::{tag, Again, Connect, FromRelay, KeyRequest, LossReport, ToRelay};
+use call_proto::relay::{tag, Again, Connect, FromRelay, KeyRequest, LossReport, ToRelay, Want};
 use datagram::{Event, Link, Listener, Request};
 
 /// Checking grants: the issuer's secret, and the longest grant to accept —
@@ -81,6 +81,8 @@ struct Peer {
     /// was last topped up.
     allowance: f64,
     topped_up: std::time::Instant,
+    /// Whose shared screens it asked for; `None` until it says, for all.
+    want: Option<Want>,
 }
 
 #[derive(Default)]
@@ -360,6 +362,7 @@ async fn admit(state: Shared, request: Request) {
                 last_key: 0,
                 allowance: 0.0,
                 topped_up: std::time::Instant::now(),
+                want: None,
             },
         );
         let names: Vec<(u32, String)> = st
@@ -451,6 +454,9 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
                             }
                         }
                         let video = call_proto::video::layer_of(&bytes);
+                        // A shared screen goes to who watches it, its sound to who listens.
+                        let screen = video.is_some_and(|(track, _)| track == call_proto::TRACK_SCREEN);
+                        let sound = call_proto::audio::seq_of(&bytes).is_some_and(|(track, _)| track == call_proto::TRACK_SCREEN);
                         let room = st.peers[&id].room.clone();
                         let (throttle, loss, loss_to, cap) = (st.throttle, st.loss, st.loss_to, st.cap_bps);
                         st.keep(id, now_ms(), &out, &bytes);
@@ -458,6 +464,11 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
                         for (&other, p) in st.peers.iter_mut() {
                             if other == id || p.room != room {
                                 continue;
+                            }
+                            if let Some(want) = &p.want {
+                                if (screen && !want.shown.contains(&id)) || (sound && !want.heard.contains(&id)) {
+                                    continue;
+                                }
                             }
                             if throttle && !call_rate::Throttle::forwards(p.throttle.level(), video) {
                                 continue;
@@ -506,6 +517,11 @@ async fn serve_peer(state: Shared, id: u32, link: Link, from: std::net::SocketAd
                 }
                 ToRelay::Ping(n) => {
                     let _ = link.control(&FromRelay::Pong(n).to_text()).await;
+                }
+                ToRelay::Say(text) if text.starts_with("want #") => {
+                    if let (Some(want), Some(p)) = (Want::parse(&text), state.lock().unwrap().peers.get_mut(&id)) {
+                        p.want = Some(want);
+                    }
                 }
                 ToRelay::Say(text) if text.starts_with("again #") => {
                     let Some(asked) = Again::parse(&text) else { continue };
