@@ -68,6 +68,11 @@ pub struct Leveling {
     /// Time constant for gain *increase*. Long, so the gain does not audibly
     /// breathe between words.
     pub release_ms: f32,
+    /// Time constant for both once the microphone is known: after a few
+    /// seconds of speech, or from the first word if it started at a gain from
+    /// before. The person at it does not change, so what does is a moment, and
+    /// a second of shouting is not to take the next sentence down.
+    pub settled_ms: f32,
     /// Below this short-term RMS the gain freezes. See the module docs.
     pub gate_dbfs: f32,
     /// Absolute peak ceiling, in dBFS. Headroom below 0 rather than at it,
@@ -102,6 +107,9 @@ impl Default for Leveling {
             surge_db: 6.0,
             attack_ms: 600.0,
             release_ms: 900.0,
+            // A shout of a second, 10 to 18 dB up, took 3 to 6 dB off the next
+            // words at the speeds above.
+            settled_ms: 5000.0,
             // Comfortably under the quietest real speech and comfortably over
             // a suppressed noise floor.
             gate_dbfs: -55.0,
@@ -137,6 +145,7 @@ pub struct Leveler {
     fast_coef: f32,
     attack_coef: f32,
     release_coef: f32,
+    settled_coef: f32,
     limiter_release_coef: f32,
     /// Running mean square of the input, pre-gain. Slow: this is the level
     /// the gain aims at, and it must not follow individual syllables.
@@ -158,6 +167,11 @@ pub struct Leveler {
     gain: f32,
     /// Current limiter attenuation, linear, `0.0..=1.0`.
     limiter: f32,
+    /// Samples of speech heard, to know when the gain has settled.
+    heard: u64,
+    settled: u64,
+    /// Whether it started at a gain from before.
+    known: bool,
     /// Cached from `cfg` so the hot loop does no `powf`.
     target_lin: f32,
     gate_mean_square: f32,
@@ -176,6 +190,9 @@ fn coefficient(tau_ms: f32, rate: u32) -> f32 {
     }
     (-1000.0 / (tau_ms * rate as f32)).exp()
 }
+
+/// Seconds of speech after which the gain is taken for settled.
+const SETTLED_SECS: u64 = 6;
 
 fn db_to_lin(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -199,10 +216,12 @@ impl Leveler {
             fast_coef: coefficient(5.0, rate),
             attack_coef: coefficient(cfg.attack_ms, rate),
             release_coef: coefficient(cfg.release_ms, rate),
+            settled_coef: coefficient(cfg.settled_ms, rate),
             // The limiter attacks instantly and recovers over ~120 ms; faster
             // and it audibly pumps, slower and one plosive ducks a whole word.
             limiter_release_coef: coefficient(120.0, rate),
-            mean_square: 0.0,
+            // As if on target so far, which asks for no gain.
+            mean_square: target_lin * target_lin,
             fast_mean_square: 0.0,
             // Starts AT the absolute gate and can only climb from there. Not
             // high: falling onto the first thing heard would make the floor
@@ -219,12 +238,30 @@ impl Leveler {
             // microphone, not like a gain sweep.
             gain: 1.0,
             limiter: 1.0,
+            heard: 0,
+            settled: SETTLED_SECS * rate as u64,
+            known: false,
             target_lin,
             gate_mean_square: gate_lin * gate_lin,
             min_gain: db_to_lin(cfg.min_gain_db),
             max_gain: db_to_lin(cfg.max_gain_db),
             ceiling: db_to_lin(cfg.ceiling_dbfs),
         }
+    }
+
+    /// Start from `gain_db`, where this person's microphone ended up before,
+    /// instead of from none.
+    pub fn starting_at(mut self, gain_db: f32) -> Leveler {
+        self.gain = db_to_lin(gain_db).clamp(self.min_gain, self.max_gain);
+        self.known = gain_db != 0.0;
+        self.mean_square = (self.target_lin / self.gain).powi(2);
+        self
+    }
+
+    /// The gain, in dB, once enough speech was heard for it to say something
+    /// of the microphone.
+    pub fn settled_db(&self) -> Option<f32> {
+        (self.heard >= self.settled).then(|| self.gain_db())
     }
 
     /// The gain currently applied, in dB. For meters and diagnostics — a
@@ -262,6 +299,7 @@ impl Leveler {
             }
             let gate = self.gate_mean_square.max(self.floor_mean_square * self.floor_margin);
             if self.fast_mean_square > gate {
+                self.heard += 1;
                 // From the target up at first, when there is no level so far.
                 let most = self.mean_square.max(self.target_lin * self.target_lin * 0.1) * self.surge;
                 self.mean_square =
@@ -270,8 +308,13 @@ impl Leveler {
                 let desired = (self.target_lin / rms).clamp(self.min_gain, self.max_gain);
                 // Toward a SMALLER gain is the attack, a little the quicker of
                 // the two.
-                let coef =
-                    if desired < self.gain { self.attack_coef } else { self.release_coef };
+                let coef = if self.known || self.heard >= self.settled {
+                    self.settled_coef
+                } else if desired < self.gain {
+                    self.attack_coef
+                } else {
+                    self.release_coef
+                };
                 self.gain = desired + (self.gain - desired) * coef;
             }
 
@@ -342,6 +385,47 @@ mod tests {
     }
 
     #[test]
+    fn a_shout_on_a_settled_microphone_leaves_the_next_words_alone() {
+        let after = |settled_ms: f32| {
+            let mut x = syllables(12.0, -20.0);
+            let at = RATE as usize * 9;
+            x[at..at + RATE as usize].iter_mut().for_each(|s| *s *= db_to_lin(14.0));
+            let mut level = Leveler::new(Leveling { settled_ms, ..Leveling::default() }, RATE);
+            level.process(&mut x[..at]);
+            let before = level.gain_db();
+            level.process(&mut x[at..at + RATE as usize]);
+            level.gain_db() - before
+        };
+        let (now, quick) = (after(Leveling::default().settled_ms), after(900.0));
+        assert!(now > -2.0, "a second of shouting: {now:.1} dB");
+        assert!(quick < -3.0, "which is a lot at the speed it learns at: {quick:.1} dB");
+    }
+
+    #[test]
+    fn a_known_microphone_is_right_from_the_first_word() {
+        let first = |mic: f32, start: Option<f32>| {
+            let mut x = syllables(1.0, mic);
+            let mut level = Leveler::new(Leveling::default(), RATE);
+            if let Some(db) = start {
+                level = level.starting_at(db);
+            }
+            x.chunks_mut(480).for_each(|b| level.process(b));
+            let on: Vec<f32> = x.chunks(480).filter(|b| rms(b) > 0.01).flatten().copied().collect();
+            dbfs(rms(&on))
+        };
+        for mic in [-30.0, -10.0] {
+            let mut x = syllables(12.0, mic);
+            let mut level = Leveler::new(Leveling::default(), RATE);
+            assert_eq!(level.settled_db(), None);
+            x.chunks_mut(480).for_each(|b| level.process(b));
+            let learned = level.settled_db().expect("twelve seconds of speech");
+            let (new, known) = (first(mic, None), first(mic, Some(learned)));
+            assert!((known + 20.0).abs() < 2.0, "a microphone at {mic}, known: {known:.1}");
+            assert!((new + 20.0).abs() > (known + 20.0).abs() + 3.0, "and new: {new:.1}");
+        }
+    }
+
+    #[test]
     fn a_voice_is_on_target_within_a_few_seconds() {
         for mic in [-30.0, -20.0, -10.0] {
             let mut x = syllables(8.0, mic);
@@ -384,10 +468,10 @@ mod tests {
 
     #[test]
     fn quiet_speaker_is_brought_up_to_target() {
-        // -32 dBFS RMS: someone sitting back from a laptop microphone. Chosen
-        // to need +12 dB — inside the +18 dB cap, so this test measures the
+        // -30 dBFS: someone sitting back from a laptop microphone. Chosen
+        // to need +10 dB — inside the +12 dB cap, so this test measures the
         // target and not the clamp (which has its own test below).
-        let mut buf = tone(3.0, 0.0354);
+        let mut buf = syllables(8.0, -30.0);
         let before = dbfs(rms(tail(&buf)));
         Leveler::new(Leveling::default(), RATE).process(&mut buf);
         let after = dbfs(rms(tail(&buf)));

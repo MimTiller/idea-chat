@@ -231,17 +231,19 @@ struct Conditioner {
     rate: u32,
     declicker: voice_dsp::Declicker,
     leveler: voice_dsp::Leveler,
+    softener: voice_dsp::Softener,
     expander: voice_dsp::Expander,
     gate: voice_dsp::Gate,
     scratch: Vec<f32>,
 }
 
 impl Conditioner {
-    fn new(rate: u32) -> Conditioner {
+    fn new(rate: u32, stages: VoiceStages) -> Conditioner {
         Conditioner {
             rate,
             declicker: voice_dsp::Declicker::new(voice_dsp::Transients::default(), rate),
-            leveler: voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate),
+            leveler: voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate).starting_at(f32::from(stages.start_gain_db)),
+            softener: voice_dsp::Softener::new(rate),
             expander: voice_dsp::Expander::new(voice_dsp::Residual::default(), rate),
             gate: voice_dsp::Gate::new(rate),
             scratch: Vec::new(),
@@ -253,7 +255,7 @@ impl Conditioner {
         (self.gate.hear(samples, stages.gate_db.map(f32::from)), self.gate.is_open())
     }
 
-    /// Declick, level, expand, gate — in that order, each depending on the last:
+    /// Declick, level and soften, expand, gate — in that order, each depending on the last:
     /// a keystroke levelled first would duck the sentence around it, and
     /// nothing after the expander may make anything louder. `verdict` is the
     /// model's, which the expander needs (it abstains without one).
@@ -265,6 +267,7 @@ impl Conditioner {
         }
         if stages.level {
             self.leveler.process(&mut self.scratch);
+            self.softener.process(&mut self.scratch);
         }
         if stages.expand {
             self.expander.process(&mut self.scratch, verdict);
@@ -655,9 +658,11 @@ async fn build_stage(
             let conditioned = stages.any_after_stage() && f.channels == 1;
             let heard = conditioned.then(|| {
                 if conditioner.as_ref().map(|c| c.rate != f.sample_rate).unwrap_or(true) {
-                    conditioner = Some(Conditioner::new(f.sample_rate));
+                    conditioner = Some(Conditioner::new(f.sample_rate, stages));
                 }
-                conditioner.as_mut().expect("built above").hear(samples, stages)
+                let c = conditioner.as_mut().expect("built above");
+                let (level, open) = c.hear(samples, stages);
+                (level, open, c.leveler.settled_db().filter(|_| stages.level))
             });
             let lookahead_ms = if conditioned {
                 (if stages.expand { voice_dsp::EXPANDER_LOOKAHEAD_MS } else { 0.0 })
@@ -669,8 +674,9 @@ async fn build_stage(
             {
                 let p = packer.borrow();
                 let mut s = p.stats.borrow_mut();
-                let (level, open) = heard.unwrap_or((0.0, true));
+                let (level, open, settled) = heard.unwrap_or((0.0, true, None));
                 s.level = level;
+                s.settled_gain_db = settled;
                 s.gated = !open;
                 s.speaking = speaking && open;
                 s.model_gain_db = verdict;
@@ -728,6 +734,7 @@ async fn open_capture(
 ) -> Result<audio_io::Capture, String> {
     // Hum comes out first, before suppression or the leveller measure it.
     let mut dehum: Option<(voice_dsp::Dehum, u32)> = None;
+    let mut clipping = voice_dsp::Clipping::default();
     // The mic's own latency, once the track reports it: capture times are when
     // the sound happened, not when the browser handed it over.
     let input_latency = Rc::new(Cell::new(0.0f64));
@@ -751,6 +758,7 @@ async fn open_capture(
                 let mut s = stats.borrow_mut();
                 s.rate = rate;
                 s.mic_peak = pcm.iter().fold(s.mic_peak, |m, x| m.max(x.abs()));
+                s.distorted = clipping.hear(pcm, rate);
             }
             let pcm = if voice.get().dehum && channels == 1 {
                 if dehum.as_ref().map(|(_, r)| *r != rate).unwrap_or(true) {

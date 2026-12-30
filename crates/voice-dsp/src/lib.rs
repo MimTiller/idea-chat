@@ -44,16 +44,20 @@
 #![forbid(unsafe_code)]
 
 mod fader;
+mod clip;
 mod gate;
 mod hum;
 mod level;
 mod meter;
 mod residual;
+mod soften;
 mod transient;
 mod verdict;
 
 pub use fader::{taper, Fader, MAX_GAIN};
+pub use clip::Clipping;
 pub use gate::Gate;
+pub use soften::Softener;
 pub use hum::{Dehum, Hum, Mains};
 pub use meter::{hold_peak, FALL_SECS};
 pub use level::{Leveler, Leveling};

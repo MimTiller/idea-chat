@@ -96,6 +96,7 @@ fn settings(app: App) -> Settings {
             level: tuning.leveling.is_some(),
             expand: tuning.residual.is_some(),
             gate_db: None,
+            start_gain_db: 0,
         },
         model: model_settings(&tuning),
         model_path: MODEL_PATH,

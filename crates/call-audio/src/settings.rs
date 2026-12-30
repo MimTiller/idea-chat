@@ -77,7 +77,10 @@ pub struct ModelSettings {
 impl Default for ModelSettings {
     fn default() -> Self {
         ModelSettings {
-            max_reduction_db: UNLIMITED_DB,
+            // Without a limit it cuts holes of up to 130 ms into quiet syllables
+            // once there is a fan in the room: 2.5 % of speech, against 0.1 %
+            // with this one. The expander takes the rest out of the pauses.
+            max_reduction_db: 15.0,
             post_filter: false,
             min_db_thresh: -10.0,
             max_db_erb_thresh: 30.0,
@@ -101,11 +104,14 @@ pub struct VoiceStages {
     /// Send nothing quieter than this, in dB below full scale (`voice_dsp::Gate`,
     /// against `Stats::level`). `None` leaves it to the other stages.
     pub gate_db: Option<i8>,
+    /// The gain the leveller starts at, in dB: where it settled on this
+    /// microphone before (`Stats::settled_gain_db`). Read when a stage is built.
+    pub start_gain_db: i8,
 }
 
 impl Default for VoiceStages {
     fn default() -> Self {
-        VoiceStages { dehum: true, declick: false, level: true, expand: true, gate_db: None }
+        VoiceStages { dehum: true, declick: false, level: true, expand: true, gate_db: None, start_gain_db: 0 }
     }
 }
 
@@ -163,6 +169,11 @@ pub struct Stats {
     pub level: f32,
     /// Whether that gate keeps us from being heard, right now.
     pub gated: bool,
+    /// Where the leveller's gain has settled on this microphone, in dB; `None`
+    /// until it heard enough of it.
+    pub settled_gain_db: Option<f32>,
+    /// Whether the microphone is set so high that it distorts.
+    pub distorted: bool,
     /// Whether we are talking, right now: the neural model's verdict when it
     /// runs, else the level. False while muted.
     pub speaking: bool,
@@ -177,3 +188,17 @@ pub struct Stats {
     pub codec_failed: bool,
 }
 
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    /// The expander quiets what the model rejected, and tells that by how much
+    /// the model took off. A limit near that line would leave it asleep, and
+    /// the room audible in every pause.
+    #[test]
+    fn what_the_model_may_take_off_is_enough_for_the_expander_to_see() {
+        let line = -voice_dsp::Residual::default().verdict_db;
+        assert!(ModelSettings::default().max_reduction_db >= line + 5.0);
+    }
+}

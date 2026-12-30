@@ -541,6 +541,7 @@ fn spawn_rate(
     (watching, roster): (Rc<RefCell<Watching>>, Rc<RefCell<Roster>>),
 ) {
     runtime_core::driver::spawn_async(async move {
+        let mut before = (0.0, 0.0);
         loop {
             sleep(RATE_MS).await;
             if !traffic.borrow().open {
@@ -568,16 +569,21 @@ fn spawn_rate(
             let plan = controller.borrow_mut().tick(signals);
             voice.set(call_audio::Rate { bps: plan.audio.bps, fullband: plan.audio.fullband });
             video.set_bitrate(plan.video_bps);
+            // How much of the time the microphone's stages take, of what they have.
+            let busy = (stats.borrow().dsp_ms, stats.borrow().audio_ms);
             if stats_wanted() {
                 let v = video.stats();
                 log(&format!(
-                    "[call-stats] {:.0} sharing {}x{} codec {}{} | plan {}k {:?} | loss of us {:?} | rtt {:?} | unsent {} dropped {} | down {} up {} | we lose {} | watching {:.0} ms behind",
+                    "[call-stats] {:.0} sharing {}x{} codec {}{} | plan {}k {:?} | loss of us {:?} | rtt {:?} | unsent {} dropped {} | down {} up {} | we lose {} | watching {:.0} ms behind | mic {:.0}% busy, {:.0} ms to send | heard: late {} made up {} ran dry {}, {:.0} ms",
                     signals.now_ms / 1000.0, v.screen_width, v.screen_height, v.screen_codec,
                     if v.screen_hardware { " hardware" } else { "" }, plan.video_bps / 1000, plan.why, controller.borrow().loss(signals.now_ms),
                     signals.rtt_ms.map(|r| r.round()), stats.borrow().unsent, v.frames_dropped,
                     traffic.borrow().video_down, traffic.borrow().video_up, told, v.share_delay_ms,
+                    100.0 * (busy.0 - before.0) / (busy.1 - before.1).max(1.0), stats.borrow().send_delay_ms,
+                    stats.borrow().late, stats.borrow().concealed, stats.borrow().underruns, stats.borrow().listen_delay_ms,
                 ));
             }
+            before = busy;
         }
     });
 }

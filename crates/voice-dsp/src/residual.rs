@@ -103,9 +103,9 @@ impl Default for Residual {
             // DeepFilterNet's gain on speech sits close to unity; on noise it
             // goes far below. -9 dB is comfortably between the two.
             verdict_db: -9.0,
-            // Enough to put a residual bed below what anyone notices, not so
-            // much that a pause sounds like a dropped call.
-            depth_db: 14.0,
+            // On top of what the model takes off, which is limited so that it
+            // does not cut into words: together some 40 dB, in pauses only.
+            depth_db: 24.0,
             hold_ms: 220.0,
             release_ms: 150.0,
         }
