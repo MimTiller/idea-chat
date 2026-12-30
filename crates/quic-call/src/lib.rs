@@ -792,7 +792,7 @@ pub fn app() -> Element {
             #[cfg(target_arch = "wasm32")]
             call::set_voice_processing(
                 &active,
-                call::VoiceStages { dehum: v[0], declick: v[1], level: v[2], expand: v[3], gate_db: None, start_gain_db: 0, sibilants: Default::default() },
+                call::VoiceStages { dehum: v[0], declick: v[1], level: v[2], expand: v[3], gate_db: None, start_gain_db: 0, sibilants: Default::default(), echo_guard: false },
             );
             #[cfg(not(target_arch = "wasm32"))]
             let _ = v;
@@ -906,6 +906,7 @@ pub fn app() -> Element {
                         gate_db: None,
                         start_gain_db: 0,
                         sibilants: Default::default(),
+                        echo_guard: false,
                     },
                 );
                 let active = active.clone();

@@ -98,6 +98,7 @@ fn settings(app: App) -> Settings {
             gate_db: None,
             start_gain_db: 0,
             sibilants: Default::default(),
+            echo_guard: false,
         },
         model: model_settings(&tuning),
         model_path: MODEL_PATH,

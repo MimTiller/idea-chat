@@ -340,6 +340,12 @@ impl Leveler {
         (self.there && self.heard >= self.settled).then(|| self.gain_db())
     }
 
+    /// The gain, if it says something of the microphone: settled now, or
+    /// started from where it settled before.
+    pub fn known_db(&self) -> Option<f32> {
+        (self.known || self.there).then(|| self.gain_db())
+    }
+
     /// The gain currently applied, in dB. For meters and diagnostics — a
     /// levelled call that sounds wrong is much easier to explain when you can
     /// see the gain sitting at its limit.

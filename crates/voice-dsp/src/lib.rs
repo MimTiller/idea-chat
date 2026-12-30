@@ -46,6 +46,7 @@
 mod fader;
 mod clip;
 mod deess;
+mod echo_guard;
 mod gate;
 mod hum;
 mod level;
@@ -60,6 +61,7 @@ mod verdict;
 pub use fader::{taper, Fader, MAX_GAIN};
 pub use clip::Clipping;
 pub use lift::{Lift, LIFT_DB};
+pub use echo_guard::EchoGuard;
 pub use deess::{Deesser, Sibilance};
 pub use gate::Gate;
 pub use soften::Softener;

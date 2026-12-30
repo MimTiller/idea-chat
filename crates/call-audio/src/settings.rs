@@ -129,18 +129,22 @@ pub struct VoiceStages {
     /// microphone before (`Stats::settled_gain_db`). Read when a stage is built.
     pub start_gain_db: i8,
     pub sibilants: Sibilants,
+    /// Hold back what echo removal leaves of the others while they are heard
+    /// here (`voice_dsp::EchoGuard`). For a device that may play through a
+    /// speaker, and not where one hears oneself.
+    pub echo_guard: bool,
 }
 
 impl Default for VoiceStages {
     fn default() -> Self {
-        VoiceStages { dehum: true, declick: false, level: true, expand: true, gate_db: None, start_gain_db: 0, sibilants: Sibilants::default() }
+        VoiceStages { dehum: true, declick: false, level: true, expand: true, gate_db: None, start_gain_db: 0, sibilants: Sibilants::default(), echo_guard: false }
     }
 }
 
 impl VoiceStages {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn any_after_stage(self) -> bool {
-        self.declick || self.level || self.expand || self.gate_db.is_some() || self.sibilants != Sibilants::AsTheyAre
+        self.declick || self.level || self.expand || self.gate_db.is_some() || self.sibilants != Sibilants::AsTheyAre || self.echo_guard
     }
 }
 

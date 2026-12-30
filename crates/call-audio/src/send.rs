@@ -241,6 +241,7 @@ struct Conditioner {
     lift: voice_dsp::Lift,
     expander: voice_dsp::Expander,
     gate: voice_dsp::Gate,
+    guard: voice_dsp::EchoGuard,
     scratch: Vec<f32>,
 }
 
@@ -257,6 +258,7 @@ impl Conditioner {
             lift: voice_dsp::Lift::new(voice_dsp::LIFT_DB, rate),
             expander: voice_dsp::Expander::new(voice_dsp::Residual::default(), rate),
             gate: voice_dsp::Gate::new(rate),
+            guard: voice_dsp::EchoGuard::new(rate),
             scratch: Vec::new(),
         }
     }
@@ -269,8 +271,15 @@ impl Conditioner {
     }
 
     /// What the leveller makes of `samples`, which have `gain_db` of it on them:
-    /// its gain from now on, and where that has settled.
-    fn learn(&mut self, samples: &[f32], stages: VoiceStages, gain_db: f32) -> (f32, Option<f32>) {
+    /// its gain from now on, and where that has settled. Nothing of an echo:
+    /// `far_peak` is how loud the others are heard here.
+    fn learn(&mut self, samples: &[f32], stages: VoiceStages, gain_db: f32, far_peak: f32) -> (f32, Option<f32>) {
+        let back = 10f32.powf(-gain_db / 20.0);
+        self.scratch.clear();
+        self.scratch.extend(samples.iter().map(|s| s * back));
+        let voice_db = self.leveler.as_ref().and_then(|l| l.known_db()).map(|gain| voice_dsp::Leveling::default().target_dbfs - gain);
+        let far_peak = if stages.echo_guard { far_peak } else { 0.0 };
+        let echo = self.guard.hear(&self.scratch, far_peak, voice_db);
         if !stages.level {
             // Turned on again, it starts anew.
             self.leveler = None;
@@ -279,10 +288,9 @@ impl Conditioner {
         let rate = self.rate;
         let start = f32::from(stages.start_gain_db);
         let leveler = self.leveler.get_or_insert_with(|| voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate).starting_at(start));
-        let back = 10f32.powf(-gain_db / 20.0);
-        self.scratch.clear();
-        self.scratch.extend(samples.iter().map(|s| s * back));
-        leveler.learn(&self.scratch);
+        if !echo {
+            leveler.learn(&self.scratch);
+        }
         (leveler.gain_db(), leveler.settled_db())
     }
 
@@ -319,6 +327,7 @@ impl Conditioner {
         if stages.expand {
             self.expander.process(&mut self.scratch, verdict);
         }
+        self.guard.process(&mut self.scratch);
         self.gate.process(&mut self.scratch);
         &self.scratch
     }
@@ -707,6 +716,11 @@ async fn build_stage(
             let samples = f.samples;
             // What it was turned up by when it went into the model.
             let now = packer.borrow().stats.borrow().raised_db;
+            let far_peak = {
+                let p = packer.borrow();
+                let s = p.stats.borrow();
+                if now_ms() - s.remote_peak_ms < 2.0 * crate::PEAK_WINDOW_MS { s.remote_peak } else { 0.0 }
+            };
             let gain_db = if with_model { raised.delay(now) } else { now };
             let (speaking, verdict) = activity.observe(samples, f.sample_rate, f.channels, gain_db);
             let frames = (samples.len() / f.channels.max(1) as usize) as i64;
@@ -716,7 +730,7 @@ async fn build_stage(
                     conditioner = Some(Conditioner::new(f.sample_rate));
                 }
                 let c = conditioner.as_mut().expect("built above");
-                (c.hear(samples, stages, gain_db), c.learn(samples, stages, gain_db))
+                (c.hear(samples, stages, gain_db), c.learn(samples, stages, gain_db, far_peak))
             });
             let lookahead_ms = if conditioned {
                 (if stages.expand { voice_dsp::EXPANDER_LOOKAHEAD_MS } else { 0.0 })
