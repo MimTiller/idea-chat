@@ -77,10 +77,11 @@ pub struct ModelSettings {
 impl Default for ModelSettings {
     fn default() -> Self {
         ModelSettings {
-            // Without a limit it cuts holes of up to 130 ms into quiet syllables
-            // once there is a fan in the room: 2.5 % of speech, against 0.1 %
-            // with this one. The expander takes the rest out of the pauses.
-            max_reduction_db: 15.0,
+            // Without a limit it cuts holes of up to 200 ms into a voice next to
+            // a loud fan: 1.5 % of it, against 0.1 % with this one. Less, and
+            // typing is heard under the words: 8 dB more of it at 15. The
+            // expander takes the rest out of the pauses.
+            max_reduction_db: 24.0,
             post_filter: false,
             min_db_thresh: -10.0,
             max_db_erb_thresh: 30.0,
