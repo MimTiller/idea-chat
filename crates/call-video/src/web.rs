@@ -60,13 +60,14 @@ use call_proto::{TRACK_MAIN, TRACK_SCREEN};
 
 /// What the camera is asked for. It answers with what it has, and the encoder
 /// follows whatever size actually arrives.
-const WIDTH: u32 = 640;
-const HEIGHT: u32 = 480;
-const FPS: u32 = 24;
-/// VP8 at 640×480, 24 fps: clear faces at 600 kb/s, comfortably under what a
-/// home uplink carries next to the voice. Bitrate control may take it down to
-/// the floor — blocky, but a face — on a link that cannot carry more.
-const BITRATE: u32 = 600_000;
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+const FPS: u32 = 30;
+/// VP8 at 1280×720, 30 fps: a face is sharp at 2 Mb/s. Where a link or a
+/// machine carries less the picture gets smaller, as a smooth screen share's
+/// does (`adapt` below), down to about 512×288, which bitrate control may take
+/// to the floor: blocky, but a face.
+const BITRATE: u32 = 2_000_000;
 const BITRATE_MIN: u32 = 100_000;
 /// A screen share: text wants pixels more than it wants motion, so fewer
 /// frames at a higher rate, capped at 1080p (the browser is asked for no
@@ -257,7 +258,7 @@ web_glue::import! {
              const secs = (now - st.since) / 1000; if (secs < 2) return; \
              const rate = st.bytes * 8 / secs, slow = st.busy / Math.max(1, st.ticks); \
              const area = even(st.vw) * even(st.vh) * fps / st.skip; \
-             const thin = mode === 2 && st.scale > 0.5 && st.bitrate / area < least[st.pick.id]; \
+             const thin = mode !== 1 && st.scale > 0.5 && st.bitrate / area < least[st.pick.id]; \
              st.bytes = 0; st.busy = 0; st.ticks = 0; st.since = now; \
              if (slow > 0.25) st.tired = true; \
              if (rate > st.bitrate * 1.35 || slow > 0.25 || thin) { st.over++; st.good = 0; } \
@@ -268,21 +269,21 @@ web_glue::import! {
                st.bad[st.pick.codec + !!st.pick.hw] = 1; st.over = 0; st.good = 0; st.tired = false; st.choose(); \
              } else if (st.over >= 2) { \
                if (now - st.raised < 12000) st.patience = Math.min(60, st.patience * 2); \
-               if (mode === 2 ? st.scale > 0.4 : st.skip >= 3 && st.scale > 0.4) set(st.scale * 0.8, st.skip); \
+               if (mode !== 1 ? st.scale > 0.4 : st.skip >= 3 && st.scale > 0.4) set(st.scale * 0.8, st.skip); \
                else if (mode === 1 && st.skip < 3) set(st.scale, st.skip + 1); \
                else st.over = 0; \
              } else if (st.good >= st.patience && (st.scale < 1 || st.skip > 1)) { \
                const room = st.bitrate / (st.vw * st.vh * fps) > least[st.pick.id] * 1.3; \
-               const up = mode === 2 && room && !st.tired ? 1 : Math.min(1, st.scale / 0.8), more = area * (up / st.scale) ** 2; \
+               const up = mode !== 1 && room && !st.tired ? 1 : Math.min(1, st.scale / 0.8), more = area * (up / st.scale) ** 2; \
                if (st.skip > 1) { st.raised = now; set(st.scale, st.skip - 1); } \
-               else if (mode !== 2 || st.bitrate / more > least[st.pick.id] * 1.1) { st.raised = now; set(up, 1); } \
+               else if (mode === 1 || st.bitrate / more > least[st.pick.id] * 1.1) { st.raised = now; set(up, 1); } \
                else st.good = 0; } }; \
            const tick = () => { \
              if (st.look) st.look(); \
              const vw = st.vw, vh = st.vh, now = clock(); \
              if (st.done || !st.pick || !vw || !vh || st.enc.state === 'closed') return; \
              if (st.n++ % st.skip) return; \
-             if (mode) adapt(now); \
+             adapt(now); \
              if (st.rate && vw === st.w && vh === st.h) { \
                try { st.enc.configure(st.cfg(st.pick, vw, vh)); } catch (e) { console.error('[call-video] video encoder', e); } } \
              st.rate = false; \
