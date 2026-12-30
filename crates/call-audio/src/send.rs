@@ -235,6 +235,7 @@ struct Conditioner {
     /// While sibilants are softened, and as it is asked for.
     deesser: Option<voice_dsp::Deesser>,
     softener: voice_dsp::Softener,
+    lift: voice_dsp::Lift,
     expander: voice_dsp::Expander,
     gate: voice_dsp::Gate,
     scratch: Vec<f32>,
@@ -249,6 +250,7 @@ impl Conditioner {
             steadier: voice_dsp::Steadier::new(voice_dsp::Steadiness::default(), rate),
             deesser: None,
             softener: voice_dsp::Softener::new(rate),
+            lift: voice_dsp::Lift::new(voice_dsp::LIFT_DB, rate),
             expander: voice_dsp::Expander::new(voice_dsp::Residual::default(), rate),
             gate: voice_dsp::Gate::new(rate),
             scratch: Vec::new(),
@@ -285,6 +287,7 @@ impl Conditioner {
         }
         if stages.level {
             self.softener.process(&mut self.scratch);
+            self.lift.process(&mut self.scratch);
         }
         if stages.expand {
             self.expander.process(&mut self.scratch, verdict);

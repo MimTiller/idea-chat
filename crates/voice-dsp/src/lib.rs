@@ -49,6 +49,7 @@ mod deess;
 mod gate;
 mod hum;
 mod level;
+mod lift;
 mod meter;
 mod residual;
 mod soften;
@@ -58,6 +59,7 @@ mod verdict;
 
 pub use fader::{taper, Fader, MAX_GAIN};
 pub use clip::Clipping;
+pub use lift::{Lift, LIFT_DB};
 pub use deess::{Deesser, Sibilance};
 pub use gate::Gate;
 pub use soften::Softener;

@@ -97,7 +97,11 @@ impl Default for Leveling {
             // +12 dB, down from 18: a boost is applied to whatever the
             // suppressor left in as well as to the voice, and 18 dB of it made
             // a room's residue clearly louder than it went in.
-            max_gain_db: 12.0,
+            //
+            // Up to 24 again: many a microphone is at -45 dBFS as its system has
+            // it, and with less it stays too quiet to follow. What suppression
+            // leaves in is taken out of the pauses by the expander since.
+            max_gain_db: 24.0,
             min_gain_db: -12.0,
             // Were 50, 15 and 400, and nothing kept a surge out: one bump on the
             // desk or a laugh took 10 dB off the words after it for up to two
@@ -106,13 +110,14 @@ impl Default for Leveling {
             average_ms: 400.0,
             surge_db: 6.0,
             attack_ms: 600.0,
-            release_ms: 900.0,
+            release_ms: 500.0,
             // A shout of a second, 10 to 18 dB up, took 3 to 6 dB off the next
             // words at the speeds above.
             settled_ms: 5000.0,
-            // Comfortably under the quietest real speech and comfortably over
-            // a suppressed noise floor.
-            gate_dbfs: -55.0,
+            // Under the quietest real speech: at -55 a microphone at -50 was
+            // taken for the room and never turned up. The room is told by
+            // `floor_margin_db`.
+            gate_dbfs: -66.0,
             ceiling_dbfs: -1.0,
             floor_margin_db: 12.0,
         }
@@ -169,9 +174,13 @@ pub struct Leveler {
     limiter: f32,
     /// Samples of speech heard, to know when the gain has settled.
     heard: u64,
+    /// Samples the first average starts with.
+    first: f32,
     settled: u64,
     /// Whether it started at a gain from before.
     known: bool,
+    /// Whether the gain got to where it should be, which ends the learning.
+    there: bool,
     /// Cached from `cfg` so the hot loop does no `powf`.
     target_lin: f32,
     gate_mean_square: f32,
@@ -193,6 +202,10 @@ fn coefficient(tau_ms: f32, rate: u32) -> f32 {
 
 /// Seconds of speech after which the gain is taken for settled.
 const SETTLED_SECS: u64 = 6;
+/// This near what it should be, 2 dB.
+const NEAR: f32 = 1.26;
+/// The room, before it was heard.
+const FLOOR_FIRST_DBFS: f32 = -55.0;
 
 fn db_to_lin(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -223,10 +236,11 @@ impl Leveler {
             // As if on target so far, which asks for no gain.
             mean_square: target_lin * target_lin,
             fast_mean_square: 0.0,
-            // Starts AT the absolute gate and can only climb from there. Not
-            // high: falling onto the first thing heard would make the floor
+            // Starts at a room that is not quite quiet, and falls to a quieter
+            // one in its first pause. Lower, and a steady noise counts as a
+            // voice until the floor has climbed to it; higher, and it would be
             // the voice of whoever was already talking when the call opened.
-            floor_mean_square: gate_lin * gate_lin,
+            floor_mean_square: (gate_lin * gate_lin).max(db_to_lin(FLOOR_FIRST_DBFS).powi(2)),
             // Falls to a pause in ~50 ms. Rises at +6 dB/s: a real room is
             // reached within a couple of seconds, while a voice — which dips
             // between syllables — keeps pulling it back down to the room.
@@ -239,8 +253,10 @@ impl Leveler {
             gain: 1.0,
             limiter: 1.0,
             heard: 0,
+            first: rate as f32 * 0.02,
             settled: SETTLED_SECS * rate as u64,
             known: false,
+            there: false,
             target_lin,
             gate_mean_square: gate_lin * gate_lin,
             min_gain: db_to_lin(cfg.min_gain_db),
@@ -261,7 +277,7 @@ impl Leveler {
     /// The gain, in dB, once enough speech was heard for it to say something
     /// of the microphone.
     pub fn settled_db(&self) -> Option<f32> {
-        (self.heard >= self.settled).then(|| self.gain_db())
+        (self.there && self.heard >= self.settled).then(|| self.gain_db())
     }
 
     /// The gain currently applied, in dB. For meters and diagnostics — a
@@ -302,13 +318,16 @@ impl Leveler {
                 self.heard += 1;
                 // From the target up at first, when there is no level so far.
                 let most = self.mean_square.max(self.target_lin * self.target_lin * 0.1) * self.surge;
-                self.mean_square =
-                    self.mean_square * self.env_coef + energy.min(most) * (1.0 - self.env_coef);
+                // The first of an unknown voice is averaged over what there is of
+                // it, rather than away from a level nobody had.
+                let keep = if self.known { self.env_coef } else { self.env_coef.min(1.0 - 1.0 / (self.heard as f32 + self.first)) };
+                self.mean_square = self.mean_square * keep + energy.min(most) * (1.0 - keep);
                 let rms = self.mean_square.sqrt();
                 let desired = (self.target_lin / rms).clamp(self.min_gain, self.max_gain);
                 // Toward a SMALLER gain is the attack, a little the quicker of
                 // the two.
-                let coef = if self.known || self.heard >= self.settled {
+                self.there |= self.heard >= self.settled && (desired / self.gain).max(self.gain / desired) < NEAR;
+                let coef = if self.known || self.there {
                     self.settled_coef
                 } else if desired < self.gain {
                     self.attack_coef
@@ -399,6 +418,17 @@ mod tests {
         let (now, quick) = (after(Leveling::default().settled_ms), after(900.0));
         assert!(now > -2.0, "a second of shouting: {now:.1} dB");
         assert!(quick < -3.0, "which is a lot at the speed it learns at: {quick:.1} dB");
+    }
+
+    #[test]
+    fn a_very_quiet_microphone_is_brought_up_too() {
+        for mic in [-45.0, -50.0] {
+            let mut x = syllables(20.0, mic);
+            let mut level = Leveler::new(Leveling::default(), RATE);
+            x.chunks_mut(480).for_each(|b| level.process(b));
+            let to = level.gain_db();
+            assert!(to > 22.0, "a microphone at {mic}: {to:.1} dB");
+        }
     }
 
     #[test]
@@ -624,7 +654,7 @@ mod tests {
             .collect();
         l.process(&mut x);
         assert!(l.gain_db() > 6.0, "a quiet speaker should be brought up, got {:.1} dB", l.gain_db());
-        assert!(l.gain_db() <= 12.0 + 1e-3);
+        assert!(l.gain_db() <= Leveling::default().max_gain_db + 1e-3);
     }
 
     #[test]
