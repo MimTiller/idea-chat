@@ -29,6 +29,17 @@ thread_local! {
     static ENGINE: RefCell<Option<Rc<audio_engine::AudioEngine>>> = const { RefCell::new(None) };
 }
 
+/// The web's: nothing holds sound back here.
+pub fn wake() {}
+
+pub fn blocked() -> bool {
+    false
+}
+
+pub fn asking() -> bool {
+    false
+}
+
 pub fn set_preferred_input(id: Option<String>) {
     PREFERRED_INPUT.with(|p| *p.borrow_mut() = id.filter(|s| !s.is_empty()));
 }

@@ -68,11 +68,13 @@ fn js_error(context: &str, value: JsValue) -> Error {
 // ---------------------------------------------------------------------------
 
 thread_local! {
-    /// The process's one `AudioContext`, with the worklet module already
-    /// loaded. `None` until the first device is opened — building it earlier
-    /// would trip autoplay policy, which only lets a context start inside a
-    /// user gesture.
+    /// The process's one `AudioContext`. `None` until [`wake`] or the first
+    /// device — building it earlier would trip autoplay policy, which only lets
+    /// a context start inside a user gesture.
     static SHARED: RefCell<Option<AudioContext>> = const { RefCell::new(None) };
+    /// Its worklet module, on the way or there.
+    static LOADING: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
+    static ASKING: Cell<bool> = const { Cell::new(false) };
 }
 
 thread_local! {
@@ -123,21 +125,89 @@ pub async fn list_devices() -> Vec<crate::Device> {
     out
 }
 
-/// The shared context, building it and loading the worklet module once.
-async fn context(rate: u32) -> Result<AudioContext, Error> {
+/// The shared context, made if there is none, and told to run.
+fn shared(rate: u32) -> Result<AudioContext, Error> {
     if let Some(ctx) = SHARED.with(|c| c.borrow().clone()) {
         // Autoplay policy can suspend a context between calls; resuming an
         // already-running one is free.
         let _ = ctx.resume();
         return Ok(ctx);
     }
-
     let options = AudioContextOptions::new();
     options.set_sample_rate(rate as f32);
     let ctx = AudioContext::new_with_context_options(&options)
         .map_err(|e| js_error("AudioContext", e))?;
     let _ = ctx.resume();
+    SHARED.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    if let Some(id) = PREFERRED_OUTPUT.with(|p| p.borrow().clone()) {
+        apply_sink(&ctx, &id);
+    }
+    resume_on_touch();
+    Ok(ctx)
+}
 
+/// Get sound ready to run. To be called right in a press: Safari lets a
+/// context start there and nowhere else, not even a moment later, and one that
+/// was not let start takes no microphone and plays nobody, without an error.
+pub fn wake() {
+    let _ = shared(PREFERRED_RATE);
+}
+
+/// Whether the browser holds the sound back, until something is pressed.
+pub fn blocked() -> bool {
+    SHARED.with(|c| c.borrow().as_ref().is_some_and(|ctx| ctx.state() != web_sys::AudioContextState::Running))
+}
+
+/// Whether the browser is asking for the microphone now.
+pub fn asking() -> bool {
+    ASKING.with(|a| a.get())
+}
+
+/// Whatever stopped the sound (it never was let start, a phone call, the page
+/// was away), the next press or return to the page starts it.
+fn resume_on_touch() {
+    let Some(window) = web_sys::window() else { return };
+    let again = Closure::<dyn FnMut()>::new(|| {
+        if blocked() {
+            if let Some(ctx) = SHARED.with(|c| c.borrow().clone()) {
+                let _ = ctx.resume();
+            }
+        }
+    });
+    let listen = |target: &JsValue, name: &str| {
+        if let Some(add) = Reflect::get(target, &"addEventListener".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+            let _ = add.call3(target, &name.into(), again.as_ref(), &JsValue::TRUE);
+        }
+    };
+    for name in ["pointerdown", "pointerup", "touchend", "click", "keydown", "focus"] {
+        listen(window.as_ref(), name);
+    }
+    if let Some(document) = window.document() {
+        listen(document.as_ref(), "visibilitychange");
+    }
+    // As long as the page is there.
+    again.forget();
+}
+
+/// The shared context with the worklet module in it, which is loaded once.
+async fn context(rate: u32) -> Result<AudioContext, Error> {
+    let ctx = shared(rate)?;
+    let loading = match LOADING.with(|l| l.borrow().clone()) {
+        Some(loading) => loading,
+        None => {
+            let loading = load(&ctx)?;
+            LOADING.with(|l| *l.borrow_mut() = Some(loading.clone()));
+            loading
+        }
+    };
+    if let Err(e) = JsFuture::from(loading).await {
+        LOADING.with(|l| *l.borrow_mut() = None);
+        return Err(js_error("addModule", e));
+    }
+    Ok(ctx)
+}
+
+fn load(ctx: &AudioContext) -> Result<js_sys::Promise, Error> {
     let worklet = ctx.audio_worklet().map_err(|e| {
         Error::Backend(format!(
             "this browser has no AudioWorklet ({}), and audio-io will not fall back to the \
@@ -155,16 +225,18 @@ async fn context(rate: u32) -> Result<AudioContext, Error> {
         .map_err(|e| js_error("Blob", e))?;
     let url = web_sys::Url::create_object_url_with_blob(&blob)
         .map_err(|e| js_error("createObjectURL", e))?;
-    let added = worklet.add_module(&url).map_err(|e| js_error("addModule", e))?;
-    let result = JsFuture::from(added).await;
-    let _ = web_sys::Url::revoke_object_url(&url);
-    result.map_err(|e| js_error("addModule", e))?;
-
-    if let Some(id) = PREFERRED_OUTPUT.with(|p| p.borrow().clone()) {
-        apply_sink(&ctx, &id);
+    let added = worklet.add_module(&url).map_err(|e| js_error("addModule", e));
+    // Fetched by now, or as good as.
+    let done = Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    let added = added?;
+    if let Some(done) = done.dyn_ref::<js_sys::Function>() {
+        if let Ok(then) = Reflect::get(&added, &"finally".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+            let _ = then.call1(&added, done);
+        }
     }
-    SHARED.with(|c| *c.borrow_mut() = Some(ctx.clone()));
-    Ok(ctx)
+    Ok(added)
 }
 
 /// Build a worklet node, with `processorOptions` set from `options`.
@@ -236,7 +308,12 @@ impl Capture {
     ) -> Result<Capture, Error> {
         let wanted_rate = config.sample_rate.unwrap_or(PREFERRED_RATE);
         let ctx = context(wanted_rate).await?;
-        let stream = get_user_media(&config, ctx.sample_rate() as u32).await?;
+        ASKING.with(|a| a.set(true));
+        let stream = get_user_media(&config, ctx.sample_rate() as u32).await;
+        ASKING.with(|a| a.set(false));
+        // Having the microphone, a page may start its sound.
+        let _ = ctx.resume();
+        let stream = stream?;
         Capture::start(ctx, stream, config, pipeline, on_block)
     }
 

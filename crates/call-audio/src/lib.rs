@@ -38,7 +38,7 @@ pub use send::{MicTest, Rate, SendSettings, Sender, VOICE_RATE};
 /// writes.
 pub use media_stream::AudioStream;
 /// Choosing the microphone and speaker (a device id; "" or `None` is the default) and listing what exists.
-pub use audio_io::{list_devices, set_preferred_input, set_preferred_output, Device as AudioDevice};
+pub use audio_io::{asking, blocked, wake, list_devices, set_preferred_input, set_preferred_output, Device as AudioDevice};
 /// A volume slider's position (1.0 = as sent) to the gain [`Volumes::set`]
 /// takes — the curve Hearth's sliders use too.
 pub use voice_dsp::taper;

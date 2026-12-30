@@ -95,6 +95,17 @@ mod tests {
     }
 }
 
+/// The web's: nothing holds sound back here.
+pub fn wake() {}
+
+pub fn blocked() -> bool {
+    false
+}
+
+pub fn asking() -> bool {
+    false
+}
+
 /// Device choice is not wired on this platform yet (a native build would list cpal's devices here).
 pub fn set_preferred_input(_id: Option<String>) {}
 pub fn set_preferred_output(_id: Option<String>) {}

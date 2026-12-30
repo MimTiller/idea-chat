@@ -187,13 +187,13 @@ pub const PREFERRED_RATE: u32 = 48_000;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{list_devices, set_preferred_input, set_preferred_output, Capture, Output};
+pub use web::{asking, blocked, list_devices, wake, set_preferred_input, set_preferred_output, Capture, Output};
 
 // Native (Android, desktop): idealyst microphone and audio-engine SDKs (unsupported.rs is kept for reference).
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{list_devices, set_preferred_input, set_preferred_output, Capture, Output};
+pub use native::{asking, blocked, list_devices, wake, set_preferred_input, set_preferred_output, Capture, Output};
 
 #[cfg(test)]
 mod tests {
