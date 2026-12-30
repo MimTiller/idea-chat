@@ -193,6 +193,8 @@ pub struct Stats {
     /// Where the leveller's gain has settled on this microphone, in dB; `None`
     /// until it heard enough of it.
     pub settled_gain_db: Option<f32>,
+    /// The leveller's gain now, in dB. It works before suppression.
+    pub level_gain_db: f32,
     /// Whether the microphone is set so high that it distorts.
     pub distorted: bool,
     /// Whether we are talking, right now: the neural model's verdict when it

@@ -181,6 +181,8 @@ pub struct Leveler {
     known: bool,
     /// Whether the gain got to where it should be, which ends the learning.
     there: bool,
+    /// Whether what it hears now is a voice, by who knows better.
+    listens: bool,
     /// Cached from `cfg` so the hot loop does no `powf`.
     target_lin: f32,
     gate_mean_square: f32,
@@ -257,6 +259,7 @@ impl Leveler {
             settled: SETTLED_SECS * rate as u64,
             known: false,
             there: false,
+            listens: true,
             target_lin,
             gate_mean_square: gate_lin * gate_lin,
             min_gain: db_to_lin(cfg.min_gain_db),
@@ -272,6 +275,12 @@ impl Leveler {
         self.known = gain_db != 0.0;
         self.mean_square = (self.target_lin / self.gain).powi(2);
         self
+    }
+
+    /// Whether what comes next is a voice to learn from. The gain stays where
+    /// it is through what is not, a keyboard say.
+    pub fn listen(&mut self, voice: bool) {
+        self.listens = voice;
     }
 
     /// The gain, in dB, once enough speech was heard for it to say something
@@ -314,7 +323,7 @@ impl Leveler {
                     .max(self.gate_mean_square);
             }
             let gate = self.gate_mean_square.max(self.floor_mean_square * self.floor_margin);
-            if self.fast_mean_square > gate {
+            if self.listens && self.fast_mean_square > gate {
                 self.heard += 1;
                 // From the target up at first, when there is no level so far.
                 let most = self.mean_square.max(self.target_lin * self.target_lin * 0.1) * self.surge;
@@ -418,6 +427,17 @@ mod tests {
         let (now, quick) = (after(Leveling::default().settled_ms), after(900.0));
         assert!(now > -2.0, "a second of shouting: {now:.1} dB");
         assert!(quick < -3.0, "which is a lot at the speed it learns at: {quick:.1} dB");
+    }
+
+    #[test]
+    fn what_is_not_a_voice_teaches_it_nothing() {
+        let mut level = Leveler::new(Leveling::default(), RATE);
+        level.listen(false);
+        level.process(&mut syllables(5.0, -5.0));
+        assert_eq!(level.gain_db(), 0.0);
+        level.listen(true);
+        level.process(&mut syllables(5.0, -5.0));
+        assert!(level.gain_db() < -5.0);
     }
 
     #[test]

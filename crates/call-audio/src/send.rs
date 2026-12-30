@@ -217,9 +217,10 @@ impl Activity {
     }
 
     /// Speaking, and the model's gain in dB (`None` without a model).
-    fn observe(&mut self, samples: &[f32], rate: u32, channels: u16) -> (bool, Option<f32>) {
+    /// `leveled_db` is the leveller's gain on `samples`.
+    fn observe(&mut self, samples: &[f32], rate: u32, channels: u16, leveled_db: f32) -> (bool, Option<f32>) {
         let rms = voice_dsp::rms(samples);
-        let Some(input) = &self.input else { return (rms > SPEECH_RMS, None) };
+        let Some(input) = &self.input else { return (rms * 10f32.powf(-leveled_db / 20.0) > SPEECH_RMS, None) };
         let dt = (samples.len() / channels.max(1) as usize) as f32 / rate.max(1) as f32;
         let out = self.output.observe(rms, dt);
         let gain = voice_dsp::model_gain_db(out, self.align.delay(input.get()));
@@ -230,7 +231,6 @@ impl Activity {
 struct Conditioner {
     rate: u32,
     declicker: voice_dsp::Declicker,
-    leveler: voice_dsp::Leveler,
     steadier: voice_dsp::Steadier,
     /// While sibilants are softened, and as it is asked for.
     deesser: Option<voice_dsp::Deesser>,
@@ -242,11 +242,10 @@ struct Conditioner {
 }
 
 impl Conditioner {
-    fn new(rate: u32, stages: VoiceStages) -> Conditioner {
+    fn new(rate: u32) -> Conditioner {
         Conditioner {
             rate,
             declicker: voice_dsp::Declicker::new(voice_dsp::Transients::default(), rate),
-            leveler: voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate).starting_at(f32::from(stages.start_gain_db)),
             steadier: voice_dsp::Steadier::new(voice_dsp::Steadiness::default(), rate),
             deesser: None,
             softener: voice_dsp::Softener::new(rate),
@@ -257,14 +256,18 @@ impl Conditioner {
         }
     }
 
-    /// How loud `samples` are, and whether the gate is open to them.
-    fn hear(&mut self, samples: &[f32], stages: VoiceStages) -> (f32, bool) {
-        (self.gate.hear(samples, stages.gate_db.map(f32::from)), self.gate.is_open())
+    /// How loud `samples` are, and whether the gate is open to them. Both as
+    /// the microphone has it: `gain_db` is what the leveller put on them.
+    fn hear(&mut self, samples: &[f32], stages: VoiceStages, gain_db: f32) -> (f32, bool) {
+        let level = self.gate.hear(samples, stages.gate_db.map(|db| f32::from(db) + gain_db));
+        (level * 10f32.powf(-gain_db / 20.0), self.gate.is_open())
     }
 
-    /// Declick, level, de-ess and soften, expand, gate — in that order, each depending on the last:
-    /// a keystroke levelled first would duck the sentence around it, and
-    /// nothing after the expander may make anything louder. `verdict` is the
+    /// Declick, steady, de-ess and soften, expand, gate — in that order, each
+    /// depending on the last: a keystroke steadied first would duck the
+    /// sentence around it, and nothing after the expander may make anything
+    /// louder. The leveller is not here but before suppression, which takes a
+    /// very quiet voice for noise and cuts holes into it. `verdict` is the
     /// model's, which the expander needs (it abstains without one).
     fn process(&mut self, samples: &[f32], stages: VoiceStages, verdict: Option<f32>) -> &[f32] {
         self.scratch.clear();
@@ -273,11 +276,9 @@ impl Conditioner {
             self.declicker.process(&mut self.scratch);
         }
         if stages.level {
-            self.leveler.process(&mut self.scratch);
             self.steadier.process(&mut self.scratch);
         }
-        // Last of the three but for the softener: the leveller would bring back
-        // up what it takes.
+        // After the steadier, which would bring back up what it takes.
         let how = stages.sibilants.how();
         if self.deesser.as_ref().map(|d| d.config()) != how {
             self.deesser = how.map(|how| voice_dsp::Deesser::new(how, self.rate));
@@ -673,16 +674,16 @@ async fn build_stage(
         crate::local::subscribe(stream, move |f: &AudioFrame| {
             let stages = voice.get();
             let samples = f.samples;
-            let (speaking, verdict) = activity.observe(samples, f.sample_rate, f.channels);
+            let gain_db = packer.borrow().stats.borrow().level_gain_db;
+            let (speaking, verdict) = activity.observe(samples, f.sample_rate, f.channels, gain_db);
             let frames = (samples.len() / f.channels.max(1) as usize) as i64;
             let conditioned = stages.any_after_stage() && f.channels == 1;
             let heard = conditioned.then(|| {
                 if conditioner.as_ref().map(|c| c.rate != f.sample_rate).unwrap_or(true) {
-                    conditioner = Some(Conditioner::new(f.sample_rate, stages));
+                    conditioner = Some(Conditioner::new(f.sample_rate));
                 }
                 let c = conditioner.as_mut().expect("built above");
-                let (level, open) = c.hear(samples, stages);
-                (level, open, c.leveler.settled_db().filter(|_| stages.level))
+                c.hear(samples, stages, gain_db)
             });
             let lookahead_ms = if conditioned {
                 (if stages.expand { voice_dsp::EXPANDER_LOOKAHEAD_MS } else { 0.0 })
@@ -694,9 +695,8 @@ async fn build_stage(
             {
                 let p = packer.borrow();
                 let mut s = p.stats.borrow_mut();
-                let (level, open, settled) = heard.unwrap_or((0.0, true, None));
+                let (level, open) = heard.unwrap_or((0.0, true));
                 s.level = level;
-                s.settled_gain_db = settled;
                 s.gated = !open;
                 s.speaking = speaking && open;
                 s.model_gain_db = verdict;
@@ -755,6 +755,11 @@ async fn open_capture(
     // Hum comes out first, before suppression or the leveller measure it.
     let mut dehum: Option<(voice_dsp::Dehum, u32)> = None;
     let mut clipping = voice_dsp::Clipping::default();
+    // Then the voice is brought to one level, for the suppression as much as
+    // for the others: of a voice at -45 dBFS the model cuts out one word part
+    // in fifteen, of the same one at -30 none.
+    let mut leveler: Option<(voice_dsp::Leveler, u32)> = None;
+    let mut leveled: Vec<f32> = Vec::new();
     // The mic's own latency, once the track reports it: capture times are when
     // the sound happened, not when the browser handed it over.
     let input_latency = Rc::new(Cell::new(0.0f64));
@@ -792,6 +797,30 @@ async fn open_capture(
                 &scratch[..]
             } else {
                 stats.borrow_mut().hum_notches = 0;
+                pcm
+            };
+            let stages = voice.get();
+            let pcm = if stages.level && channels == 1 {
+                if leveler.as_ref().map(|(_, r)| *r != rate).unwrap_or(true) {
+                    let new = voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate);
+                    leveler = Some((new.starting_at(f32::from(stages.start_gain_db)), rate));
+                }
+                let l = &mut leveler.as_mut().expect("built above").0;
+                let mut s = stats.borrow_mut();
+                // The model's word on what it heard last, if there is a model.
+                l.listen(s.model_gain_db.is_none_or(|gain| gain > VERDICT_DB));
+                leveled.clear();
+                leveled.extend_from_slice(pcm);
+                l.process(&mut leveled);
+                s.level_gain_db = l.gain_db();
+                s.settled_gain_db = l.settled_db();
+                &leveled[..]
+            } else {
+                // Turned on again, it starts anew.
+                leveler = None;
+                let mut s = stats.borrow_mut();
+                s.level_gain_db = 0.0;
+                s.settled_gain_db = None;
                 pcm
             };
             // On web this runs the stage — and the model — inline, so timing
