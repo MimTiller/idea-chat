@@ -97,6 +97,7 @@ fn settings(app: App) -> Settings {
             expand: tuning.residual.is_some(),
             gate_db: None,
             start_gain_db: 0,
+            sibilants: Default::default(),
         },
         model: model_settings(&tuning),
         model_path: MODEL_PATH,

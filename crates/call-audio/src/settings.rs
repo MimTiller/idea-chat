@@ -89,6 +89,26 @@ impl Default for ModelSettings {
     }
 }
 
+/// What is done about S, T and SH that stand out of the voice
+/// (`voice_dsp::Deesser`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Sibilants {
+    AsTheyAre,
+    #[default]
+    Softer,
+    Softest,
+}
+
+impl Sibilants {
+    pub(crate) fn how(self) -> Option<voice_dsp::Sibilance> {
+        match self {
+            Sibilants::AsTheyAre => None,
+            Sibilants::Softer => Some(voice_dsp::Sibilance::NORMAL),
+            Sibilants::Softest => Some(voice_dsp::Sibilance::STRONG),
+        }
+    }
+}
+
 /// Which voice-processing stages run. Read per block, so changing it needs
 /// nothing reopened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,18 +127,19 @@ pub struct VoiceStages {
     /// The gain the leveller starts at, in dB: where it settled on this
     /// microphone before (`Stats::settled_gain_db`). Read when a stage is built.
     pub start_gain_db: i8,
+    pub sibilants: Sibilants,
 }
 
 impl Default for VoiceStages {
     fn default() -> Self {
-        VoiceStages { dehum: true, declick: false, level: true, expand: true, gate_db: None, start_gain_db: 0 }
+        VoiceStages { dehum: true, declick: false, level: true, expand: true, gate_db: None, start_gain_db: 0, sibilants: Sibilants::default() }
     }
 }
 
 impl VoiceStages {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn any_after_stage(self) -> bool {
-        self.declick || self.level || self.expand || self.gate_db.is_some()
+        self.declick || self.level || self.expand || self.gate_db.is_some() || self.sibilants != Sibilants::AsTheyAre
     }
 }
 

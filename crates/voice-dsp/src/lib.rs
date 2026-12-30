@@ -45,19 +45,23 @@
 
 mod fader;
 mod clip;
+mod deess;
 mod gate;
 mod hum;
 mod level;
 mod meter;
 mod residual;
 mod soften;
+mod steady;
 mod transient;
 mod verdict;
 
 pub use fader::{taper, Fader, MAX_GAIN};
 pub use clip::Clipping;
+pub use deess::{Deesser, Sibilance};
 pub use gate::Gate;
 pub use soften::Softener;
+pub use steady::{Steadier, Steadiness};
 pub use hum::{Dehum, Hum, Mains};
 pub use meter::{hold_peak, FALL_SECS};
 pub use level::{Leveler, Leveling};

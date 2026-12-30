@@ -231,6 +231,9 @@ struct Conditioner {
     rate: u32,
     declicker: voice_dsp::Declicker,
     leveler: voice_dsp::Leveler,
+    steadier: voice_dsp::Steadier,
+    /// While sibilants are softened, and as it is asked for.
+    deesser: Option<voice_dsp::Deesser>,
     softener: voice_dsp::Softener,
     expander: voice_dsp::Expander,
     gate: voice_dsp::Gate,
@@ -243,6 +246,8 @@ impl Conditioner {
             rate,
             declicker: voice_dsp::Declicker::new(voice_dsp::Transients::default(), rate),
             leveler: voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate).starting_at(f32::from(stages.start_gain_db)),
+            steadier: voice_dsp::Steadier::new(voice_dsp::Steadiness::default(), rate),
+            deesser: None,
             softener: voice_dsp::Softener::new(rate),
             expander: voice_dsp::Expander::new(voice_dsp::Residual::default(), rate),
             gate: voice_dsp::Gate::new(rate),
@@ -255,7 +260,7 @@ impl Conditioner {
         (self.gate.hear(samples, stages.gate_db.map(f32::from)), self.gate.is_open())
     }
 
-    /// Declick, level and soften, expand, gate — in that order, each depending on the last:
+    /// Declick, level, de-ess and soften, expand, gate — in that order, each depending on the last:
     /// a keystroke levelled first would duck the sentence around it, and
     /// nothing after the expander may make anything louder. `verdict` is the
     /// model's, which the expander needs (it abstains without one).
@@ -267,6 +272,18 @@ impl Conditioner {
         }
         if stages.level {
             self.leveler.process(&mut self.scratch);
+            self.steadier.process(&mut self.scratch);
+        }
+        // Last of the three but for the softener: the leveller would bring back
+        // up what it takes.
+        let how = stages.sibilants.how();
+        if self.deesser.as_ref().map(|d| d.config()) != how {
+            self.deesser = how.map(|how| voice_dsp::Deesser::new(how, self.rate));
+        }
+        if let Some(deesser) = &mut self.deesser {
+            deesser.process(&mut self.scratch);
+        }
+        if stages.level {
             self.softener.process(&mut self.scratch);
         }
         if stages.expand {
