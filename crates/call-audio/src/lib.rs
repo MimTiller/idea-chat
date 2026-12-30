@@ -33,7 +33,7 @@ mod receive;
 mod send;
 pub use receive::{Levels, Receiver, Volumes, PEAK_WINDOW_MS};
 pub use neural::{install_neural, neural_available, prepare_neural, BuildNeural, NeuralStage, PrepareNeural};
-pub use send::{Rate, SendSettings, Sender, VOICE_RATE};
+pub use send::{MicTest, Rate, SendSettings, Sender, VOICE_RATE};
 /// For an app building its own neural stage: the stream type it reads and
 /// writes.
 pub use media_stream::AudioStream;
@@ -59,6 +59,17 @@ pub fn now_ms() -> f64 {
 pub fn now_ms() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// Run `task` on the app's thread until it ends by itself.
+#[cfg(target_arch = "wasm32")]
+fn spawn(task: impl std::future::Future<Output = ()> + 'static) {
+    wasm_bindgen_futures::spawn_local(task);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn(task: impl std::future::Future<Output = ()> + 'static) {
+    runtime_core::driver::spawn_detached(task);
 }
 
 #[cfg(target_arch = "wasm32")]

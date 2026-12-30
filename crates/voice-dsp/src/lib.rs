@@ -44,6 +44,7 @@
 #![forbid(unsafe_code)]
 
 mod fader;
+mod gate;
 mod hum;
 mod level;
 mod meter;
@@ -52,6 +53,7 @@ mod transient;
 mod verdict;
 
 pub use fader::{taper, Fader, MAX_GAIN};
+pub use gate::Gate;
 pub use hum::{Dehum, Hum, Mains};
 pub use meter::{hold_peak, FALL_SECS};
 pub use level::{Leveler, Leveling};

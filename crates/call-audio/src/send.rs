@@ -232,6 +232,7 @@ struct Conditioner {
     declicker: voice_dsp::Declicker,
     leveler: voice_dsp::Leveler,
     expander: voice_dsp::Expander,
+    gate: voice_dsp::Gate,
     scratch: Vec<f32>,
 }
 
@@ -242,11 +243,17 @@ impl Conditioner {
             declicker: voice_dsp::Declicker::new(voice_dsp::Transients::default(), rate),
             leveler: voice_dsp::Leveler::new(voice_dsp::Leveling::default(), rate),
             expander: voice_dsp::Expander::new(voice_dsp::Residual::default(), rate),
+            gate: voice_dsp::Gate::new(rate),
             scratch: Vec::new(),
         }
     }
 
-    /// Declick, level, expand — in that order, each depending on the last:
+    /// How loud `samples` are, and whether the gate is open to them.
+    fn hear(&mut self, samples: &[f32], stages: VoiceStages) -> (f32, bool) {
+        (self.gate.hear(samples, stages.gate_db.map(f32::from)), self.gate.is_open())
+    }
+
+    /// Declick, level, expand, gate — in that order, each depending on the last:
     /// a keystroke levelled first would duck the sentence around it, and
     /// nothing after the expander may make anything louder. `verdict` is the
     /// model's, which the expander needs (it abstains without one).
@@ -262,6 +269,7 @@ impl Conditioner {
         if stages.expand {
             self.expander.process(&mut self.scratch, verdict);
         }
+        self.gate.process(&mut self.scratch);
         &self.scratch
     }
 }
@@ -559,6 +567,42 @@ impl Sender {
     }
 }
 
+/// A microphone heard by its own owner: cleaned, coded and played back as a
+/// call would do it for the others. Dropping it lets go of the microphone.
+pub struct MicTest {
+    sender: Sender,
+    stats: Rc<RefCell<Stats>>,
+}
+
+impl MicTest {
+    /// Nothing goes further than this device.
+    pub async fn open(settings: SendSettings) -> Result<MicTest, String> {
+        let stats = Rc::new(RefCell::new(Stats::default()));
+        let (packets, mut sent) = mpsc::channel::<Vec<u8>>(64);
+        let sender = Sender::open(settings, packets, stats.clone()).await?;
+        let mut receiver = crate::Receiver::new(stats.clone());
+        crate::spawn(async move {
+            use futures::StreamExt;
+            // Over when the sender goes, which held the other end.
+            while let Some(packet) = sent.next().await {
+                if let Some(packet) = audio::parse(&packet) {
+                    receiver.play(0, packet).await;
+                }
+            }
+        });
+        Ok(MicTest { sender, stats })
+    }
+
+    /// Change which stages run, live.
+    pub fn set_voice(&self, stages: VoiceStages) {
+        self.sender.set_voice(stages);
+    }
+
+    pub fn stats(&self) -> Stats {
+        *self.stats.borrow()
+    }
+}
+
 async fn retune_loop(weak: &Weak<RefCell<Inner>>, retuning: &Rc<Cell<(bool, bool)>>) -> Result<(), String> {
     loop {
         retuning.set((true, false));
@@ -609,6 +653,12 @@ async fn build_stage(
             let (speaking, verdict) = activity.observe(samples, f.sample_rate, f.channels);
             let frames = (samples.len() / f.channels.max(1) as usize) as i64;
             let conditioned = stages.any_after_stage() && f.channels == 1;
+            let heard = conditioned.then(|| {
+                if conditioner.as_ref().map(|c| c.rate != f.sample_rate).unwrap_or(true) {
+                    conditioner = Some(Conditioner::new(f.sample_rate));
+                }
+                conditioner.as_mut().expect("built above").hear(samples, stages)
+            });
             let lookahead_ms = if conditioned {
                 (if stages.expand { voice_dsp::EXPANDER_LOOKAHEAD_MS } else { 0.0 })
                     + (if stages.declick { voice_dsp::DECLICKER_LOOKAHEAD_MS } else { 0.0 })
@@ -619,7 +669,10 @@ async fn build_stage(
             {
                 let p = packer.borrow();
                 let mut s = p.stats.borrow_mut();
-                s.speaking = speaking;
+                let (level, open) = heard.unwrap_or((0.0, true));
+                s.level = level;
+                s.gated = !open;
+                s.speaking = speaking && open;
                 s.model_gain_db = verdict;
                 s.send_delay_ms = s.input_latency_ms
                     + delay as f64 * 1000.0 / f.sample_rate.max(1) as f64
@@ -632,9 +685,6 @@ async fn build_stage(
             if !conditioned {
                 packer.borrow_mut().push(samples, f.sample_rate, f.channels, capture);
                 return;
-            }
-            if conditioner.as_ref().map(|c| c.rate != f.sample_rate).unwrap_or(true) {
-                conditioner = Some(Conditioner::new(f.sample_rate));
             }
             let out = conditioner.as_mut().expect("built above").process(samples, stages, verdict);
             packer.borrow_mut().push(out, f.sample_rate, 1, capture);

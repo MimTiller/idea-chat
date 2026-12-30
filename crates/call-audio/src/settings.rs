@@ -98,18 +98,21 @@ pub struct VoiceStages {
     pub declick: bool,
     pub level: bool,
     pub expand: bool,
+    /// Send nothing quieter than this, in dB below full scale (`voice_dsp::Gate`,
+    /// against `Stats::level`). `None` leaves it to the other stages.
+    pub gate_db: Option<i8>,
 }
 
 impl Default for VoiceStages {
     fn default() -> Self {
-        VoiceStages { dehum: true, declick: false, level: true, expand: true }
+        VoiceStages { dehum: true, declick: false, level: true, expand: true, gate_db: None }
     }
 }
 
 impl VoiceStages {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn any_after_stage(self) -> bool {
-        self.declick || self.level || self.expand
+        self.declick || self.level || self.expand || self.gate_db.is_some()
     }
 }
 
@@ -155,6 +158,11 @@ pub struct Stats {
     /// Whether the capture runs on an audio thread of its own (an
     /// AudioWorklet) rather than the page's.
     pub off_main_thread: bool,
+    /// How loud the microphone is after suppression, linear, held a moment for
+    /// the eye: what [`VoiceStages::gate_db`] is set against.
+    pub level: f32,
+    /// Whether that gate keeps us from being heard, right now.
+    pub gated: bool,
     /// Whether we are talking, right now: the neural model's verdict when it
     /// runs, else the level. False while muted.
     pub speaking: bool,

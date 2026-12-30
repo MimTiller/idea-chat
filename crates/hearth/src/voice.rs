@@ -95,6 +95,7 @@ fn settings(app: App) -> Settings {
             declick: tuning.transients.is_some(),
             level: tuning.leveling.is_some(),
             expand: tuning.residual.is_some(),
+            gate_db: None,
         },
         model: model_settings(&tuning),
         model_path: MODEL_PATH,
