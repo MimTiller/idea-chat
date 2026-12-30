@@ -9,8 +9,8 @@
 //! Two stages, in this order:
 //!
 //! 1. **Automatic gain** — a slow-moving gain that pushes the speaker's
-//!    short-term RMS toward a target. Slow on the way up, quick on the way
-//!    down, and frozen entirely below the gate.
+//!    level toward a target. Slow both ways, so that it follows the person and
+//!    not their loudest moment, and frozen entirely below the gate.
 //! 2. **Peak limiting** — an instantaneous ceiling, because stage 1 works on
 //!    an average and averages say nothing about the loudest sample. Without
 //!    it, a gain that is right for a sentence clips its plosives.
@@ -53,8 +53,17 @@ pub struct Leveling {
     pub max_gain_db: f32,
     /// The most the gain may cut, in dB.
     pub min_gain_db: f32,
-    /// Time constant for gain *reduction*. Short: being too loud is the
-    /// audible failure, so it is corrected quickly.
+    /// How long a stretch the level is taken over. Long enough that one loud
+    /// sound is a small part of it.
+    pub average_ms: f32,
+    /// The most one moment may count for over the level so far, in dB. A laugh
+    /// or a bump on the desk is far over it and says nothing of how loud the
+    /// next word will be; somebody who really is louder gets there anyway, a
+    /// little later. `INFINITY` for no such limit.
+    pub surge_db: f32,
+    /// Time constant for gain *reduction*. Not short: what is too loud for a
+    /// moment is the limiter's to catch, and a gain that chases it takes the
+    /// next words down as well.
     pub attack_ms: f32,
     /// Time constant for gain *increase*. Long, so the gain does not audibly
     /// breathe between words.
@@ -85,8 +94,14 @@ impl Default for Leveling {
             // a room's residue clearly louder than it went in.
             max_gain_db: 12.0,
             min_gain_db: -12.0,
-            attack_ms: 15.0,
-            release_ms: 400.0,
+            // Were 50, 15 and 400, and nothing kept a surge out: one bump on the
+            // desk or a laugh took 10 dB off the words after it for up to two
+            // seconds. Measured on speech, these lose 1 dB to the bump and 4 to
+            // the laugh, and a voice is still on target within about four.
+            average_ms: 400.0,
+            surge_db: 6.0,
+            attack_ms: 600.0,
+            release_ms: 900.0,
             // Comfortably under the quietest real speech and comfortably over
             // a suppressed noise floor.
             gate_dbfs: -55.0,
@@ -137,6 +152,8 @@ pub struct Leveler {
     /// fixed rate in dB per second, the usual way a noise floor is tracked.
     floor_rise: f32,
     floor_margin: f32,
+    /// `surge_db` as a ratio of mean squares.
+    surge: f32,
     /// Current gain, linear.
     gain: f32,
     /// Current limiter attenuation, linear, `0.0..=1.0`.
@@ -176,9 +193,7 @@ impl Leveler {
         let gate_lin = db_to_lin(cfg.gate_dbfs);
         Leveler {
             cfg,
-            // ~50 ms of averaging: long enough to ignore individual pitch
-            // periods, short enough to follow a sentence.
-            env_coef: coefficient(50.0, rate),
+            env_coef: coefficient(cfg.average_ms, rate),
             // 5 ms: about one cycle of the lowest voiced pitch, so it settles
             // within a syllable and collapses within a few of them.
             fast_coef: coefficient(5.0, rate),
@@ -199,6 +214,7 @@ impl Leveler {
             floor_fall_coef: coefficient(50.0, rate),
             floor_rise: 10f32.powf(6.0 / 10.0 / rate.max(1) as f32),
             floor_margin: if cfg.floor_margin_db > 0.0 { 10f32.powf(cfg.floor_margin_db / 10.0) } else { 0.0 },
+            surge: 10f32.powf(cfg.surge_db / 10.0),
             // Start at unity: the first frames of a call should sound like the
             // microphone, not like a gain sweep.
             gain: 1.0,
@@ -246,12 +262,14 @@ impl Leveler {
             }
             let gate = self.gate_mean_square.max(self.floor_mean_square * self.floor_margin);
             if self.fast_mean_square > gate {
+                // From the target up at first, when there is no level so far.
+                let most = self.mean_square.max(self.target_lin * self.target_lin * 0.1) * self.surge;
                 self.mean_square =
-                    self.mean_square * self.env_coef + energy * (1.0 - self.env_coef);
+                    self.mean_square * self.env_coef + energy.min(most) * (1.0 - self.env_coef);
                 let rms = self.mean_square.sqrt();
                 let desired = (self.target_lin / rms).clamp(self.min_gain, self.max_gain);
-                // Toward a SMALLER gain is the attack: too loud is the failure
-                // people hear, so it is the one corrected quickly.
+                // Toward a SMALLER gain is the attack, a little the quicker of
+                // the two.
                 let coef =
                     if desired < self.gain { self.attack_coef } else { self.release_coef };
                 self.gain = desired + (self.gain - desired) * coef;
@@ -284,6 +302,56 @@ impl Leveler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Speech as this stage sees it: syllables of 180 ms with 70 ms between.
+    fn syllables(seconds: f32, level_db: f32) -> Vec<f32> {
+        let peak = db_to_lin(level_db) * 2f32.sqrt();
+        (0..(RATE as f32 * seconds) as usize)
+            .map(|i| {
+                let on = i % 12_000 < 8_640;
+                if on { peak * (i as f32 * 180.0 * std::f32::consts::TAU / RATE as f32).sin() } else { 0.0 }
+            })
+            .collect()
+    }
+
+    /// How far a loud `burst` of `ms` takes the second after it down, in dB.
+    fn drop_after(ms: usize, burst_db: f32) -> f32 {
+        let run = |loud: bool| {
+            let mut x = syllables(8.0, -26.0);
+            let at = RATE as usize * 6;
+            if loud {
+                for (i, s) in x[at..at + RATE as usize * ms / 1000].iter_mut().enumerate() {
+                    *s += db_to_lin(burst_db) * 2f32.sqrt() * (i as f32 * 0.0137).sin();
+                }
+            }
+            let mut level = Leveler::new(Leveling::default(), RATE);
+            for block in x.chunks_mut(480) {
+                level.process(block);
+            }
+            let from = at + RATE as usize * ms / 1000;
+            dbfs(rms(&x[from..from + RATE as usize]))
+        };
+        run(true) - run(false)
+    }
+
+    #[test]
+    fn one_loud_sound_does_not_take_the_next_words_down() {
+        let (bump, laugh) = (drop_after(120, -8.0), drop_after(600, -10.0));
+        assert!(bump > -2.5, "a bump on the desk: {bump:.1} dB");
+        assert!(laugh > -7.0, "a laugh: {laugh:.1} dB");
+    }
+
+    #[test]
+    fn a_voice_is_on_target_within_a_few_seconds() {
+        for mic in [-30.0, -20.0, -10.0] {
+            let mut x = syllables(8.0, mic);
+            let mut level = Leveler::new(Leveling::default(), RATE);
+            x.chunks_mut(480).for_each(|b| level.process(b));
+            let on: Vec<f32> = x[RATE as usize * 5..].chunks(480).filter(|b| rms(b) > 0.01).flatten().copied().collect();
+            let at = dbfs(rms(&on));
+            assert!((at + 20.0).abs() < 3.0, "a microphone at {mic}: {at:.1} dB");
+        }
+    }
 
     const RATE: u32 = 48_000;
 
@@ -351,7 +419,7 @@ mod tests {
     #[test]
     fn boost_stops_at_the_ceiling_on_the_gain() {
         let cfg = Leveling { max_gain_db: 6.0, ..Leveling::default() };
-        let mut buf = tone(3.0, 0.0354);
+        let mut buf = syllables(8.0, -32.0);
         let mut lev = Leveler::new(cfg, RATE);
         lev.process(&mut buf);
         assert!(
