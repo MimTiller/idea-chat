@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use std::cell::Cell;
 
-use call_proto::relay::{untag, Announce, Connect, FromRelay, LossReport, ToRelay, TAG};
+use call_proto::relay::{Announce, Connect, FromRelay, LossReport, TAG, ToRelay, Want, untag};
 use call_proto::Datagram;
 use datagram::{Event, Link, LinkError};
 use futures::channel::mpsc;
@@ -169,6 +169,45 @@ pub struct Call {
     pub roster: Rc<RefCell<Roster>>,
     encrypted: bool,
     rate: Rc<RefCell<call_rate::Controller>>,
+    watching: Rc<RefCell<Watching>>,
+}
+
+/// Whose shared screens we watch, by their grants' users, and what the relay
+/// was last told of it — again when somebody's number changes. Until
+/// [`Call::watch`] is called the relay is told nothing, and sends them all.
+#[derive(Default)]
+struct Watching {
+    on: bool,
+    shown: Vec<String>,
+    heard: Vec<String>,
+    /// Those who share a screen that we are not sent.
+    passed: Vec<String>,
+    told: Option<Want>,
+}
+
+impl Watching {
+    /// What to tell the relay, when it is not what it was told.
+    fn news(&mut self, roster: &Roster) -> Option<Want> {
+        let ids = |users: &[String]| {
+            let mut ids: Vec<u32> = users.iter().flat_map(|u| roster.ids_of(u)).collect();
+            ids.sort_unstable();
+            ids.truncate(call_proto::relay::WANT_MAX);
+            ids
+        };
+        let want = Want { shown: ids(&self.shown), heard: ids(&self.heard) };
+        if !self.on || self.told.as_ref() == Some(&want) {
+            return None;
+        }
+        self.told = Some(want.clone());
+        Some(want)
+    }
+
+    /// Whether `id` shares a screen we are not sent. We know nothing of how
+    /// that arrives, and saying that their voice does would hide it from them
+    /// that the picture does not.
+    fn passes(&self, roster: &Roster, id: u32) -> bool {
+        self.on && roster.names.get(&id).is_some_and(|u| self.passed.contains(u))
+    }
 }
 
 /// What bitrate control is doing, for the page.
@@ -303,8 +342,10 @@ pub async fn join(
     spawn_receive(link.clone(), receiver, video.clone(), access.renew, named, opener, shared, rating, on_control);
     spawn_ping(link.clone());
     spawn_activity(link.clone(), stats.clone(), mic_on.clone(), speaking.clone(), traffic.clone());
-    spawn_rate(link.clone(), rate.clone(), meter, audio.rate_cell(), video.clone(), stats.clone(), traffic.clone());
-    Ok(Call { link, mic_on, speaking, audio, volumes, stats, video, people, traffic, roster, encrypted, rate })
+    let watching = Rc::new(RefCell::new(Watching::default()));
+    let watch = (watching.clone(), roster.clone());
+    spawn_rate(link.clone(), rate.clone(), meter, audio.rate_cell(), video.clone(), stats.clone(), traffic.clone(), watch);
+    Ok(Call { link, mic_on, speaking, audio, volumes, stats, video, people, traffic, roster, encrypted, rate, watching })
 }
 
 /// Set our gain on one person's audio track, live: linear, 1.0 as sent.
@@ -328,6 +369,23 @@ impl Call {
             self.set_volume_both(id, gain);
         }
         !ids.is_empty()
+    }
+
+    /// Be sent the screens of only those `shown`, and their sound of only those
+    /// `heard`, by their grants' users, now and whenever they join again.
+    /// `passed` are the others who share one. Never called, all are sent.
+    pub fn watch(&self, shown: Vec<String>, heard: Vec<String>, passed: Vec<String>) {
+        let news = {
+            let mut w = self.watching.borrow_mut();
+            (w.on, w.shown, w.heard, w.passed) = (true, shown, heard, passed);
+            w.news(&self.roster.borrow())
+        };
+        if let Some(want) = news {
+            let link = self.link.clone();
+            runtime_core::driver::spawn_async(async move {
+                let _ = link.control(&want.to_text()).await;
+            });
+        }
     }
 
     /// Our gain on everyone without a gain of their own.
@@ -471,6 +529,7 @@ pub async fn reprocess(active: &Rc<RefCell<Option<Call>>>, processing: Processin
 /// Once a second, until the link closes: say what we lost of everyone, and
 /// decide what we send at from what they say they lost of us — see
 /// `call_rate`.
+#[allow(clippy::too_many_arguments)]
 fn spawn_rate(
     link: Link,
     controller: Rc<RefCell<call_rate::Controller>>,
@@ -479,6 +538,7 @@ fn spawn_rate(
     video: call_video::Video,
     stats: Rc<RefCell<Stats>>,
     traffic: Rc<RefCell<Traffic>>,
+    (watching, roster): (Rc<RefCell<Watching>>, Rc<RefCell<Roster>>),
 ) {
     runtime_core::driver::spawn_async(async move {
         loop {
@@ -486,7 +546,13 @@ fn spawn_rate(
             if !traffic.borrow().open {
                 break;
             }
-            let lost = meter.borrow_mut().window();
+            let mut lost = meter.borrow_mut().window();
+            lost.retain(|(id, _)| !watching.borrow().passes(&roster.borrow(), *id));
+            // Somebody we watch may have come back under another number.
+            let news = watching.borrow_mut().news(&roster.borrow());
+            if let Some(want) = news {
+                let _ = link.control(&want.to_text()).await;
+            }
             let told = format!("{lost:?}");
             if !lost.is_empty() {
                 let _ = link.control(&LossReport(lost).to_text()).await;

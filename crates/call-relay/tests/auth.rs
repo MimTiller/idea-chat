@@ -241,6 +241,36 @@ async fn a_throttling_relay_holds_back_layers_from_a_losing_download() {
 }
 
 #[tokio::test]
+async fn a_shared_screen_goes_only_to_who_watches_it() {
+    let r = relay(Duration::from_secs(5)).await;
+    let alice = r.join("porch", Some(grant("porch", "alice", Send::ALL, 60_000))).await.unwrap();
+    let Some(FromRelay::You(alice_id)) = control(&alice, |m| matches!(m, FromRelay::You(_))).await else {
+        panic!("alice was not numbered");
+    };
+    let bob = r.join("porch", Some(grant("porch", "bob", Send::ALL, 60_000))).await.unwrap();
+    let screen = video::fragment(call_proto::TRACK_SCREEN, 7, 0, true, &[9; 50], 1000).unwrap().remove(0);
+    let face = video::fragment(TRACK_MAIN, 7, 0, true, &[9; 50], 1000).unwrap().remove(0);
+    let sound = audio::encode(call_proto::TRACK_SCREEN, 9, 48_000, 0, &[7; 20]);
+    assert!(gets_through(&alice, &bob, &screen).await, "a client that never says gets it all");
+
+    let want = |shown: Vec<u32>, heard: Vec<u32>| call_proto::relay::Want { shown, heard }.to_text();
+    bob.control(&want(vec![], vec![])).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!gets_through(&alice, &bob, &screen).await, "not watched");
+    assert!(!gets_through(&alice, &bob, &sound).await, "nor listened to");
+    assert!(gets_through(&alice, &bob, &face).await, "a camera is no shared screen");
+    assert!(gets_through(&alice, &bob, &voice()).await, "nor is a voice");
+
+    bob.control(&want(vec![], vec![alice_id])).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(gets_through(&alice, &bob, &sound).await && !gets_through(&alice, &bob, &screen).await, "its sound alone");
+    bob.control(&want(vec![alice_id], vec![alice_id])).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(gets_through(&alice, &bob, &screen).await, "watched");
+    assert!(control(&alice, |m| matches!(m, FromRelay::Said { .. })).await.is_none(), "nobody is told");
+}
+
+#[tokio::test]
 async fn lost_video_is_sent_again_by_the_relay_and_only_what_it_never_had_is_the_senders() {
     let r = relay(Duration::from_secs(5)).await;
     let alice = r.join("porch", Some(grant("porch", "alice", Send::ALL, 60_000))).await.unwrap();
