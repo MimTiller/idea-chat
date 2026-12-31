@@ -29,9 +29,16 @@ class CaptureProcessor extends AudioWorkletProcessor {
     const frames = input[0].length;
     for (let i = 0; i < frames; i++) {
       const base = this.filled * this.channels;
-      for (let c = 0; c < this.channels; c++) {
-        const ch = input[c] || input[0];
-        this.buf[base + c] = ch[i];
+      if (this.channels === 1 && input.length > 1) {
+        // Both sides, not the left one: a game has things on the right.
+        let sum = 0;
+        for (let c = 0; c < input.length; c++) sum += input[c][i];
+        this.buf[base] = sum / input.length;
+      } else {
+        for (let c = 0; c < this.channels; c++) {
+          const ch = input[c] || input[0];
+          this.buf[base + c] = ch[i];
+        }
       }
       if (++this.filled === this.blockFrames) {
         // A structured clone, NOT a transfer. Transferring would detach the

@@ -340,13 +340,16 @@ web_glue::import! {
     fn js_enc_ended(s: u32) -> u32 = "(s) => G.get(s).ended ? 1 : 0";
 
     // A screen share: getDisplayMedia, asking for the screen's (or tab's)
-    // audio too, which the browser may or may not give. `done` is called once,
+    // audio too, which the browser may or may not give. As it is: what cleans
+    // a voice takes music and games apart. And without what this page plays,
+    // which is the call: the others would hear themselves. `done` is called once,
     // with the stream or with null (refused, or no browser support).
     fn js_screen_open(done: u32, fps: u32, w: u32, h: u32, smooth: u32) =
         "(d, fps, w, h, smooth) => { const done = G.get(d); \
            if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { done(null); return; } \
            navigator.mediaDevices.getDisplayMedia({ \
-               video: { width: { max: w }, height: { max: h }, frameRate: { ideal: fps, max: fps } }, audio: true }) \
+               video: { width: { max: w }, height: { max: h }, frameRate: { ideal: fps, max: fps } }, \
+               audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true } }) \
              .then((s) => { s.getVideoTracks().forEach((t) => { t.contentHint = smooth ? 'motion' : 'detail'; }); done(s); }, (e) => { console.warn('[call-video] screen share', e); done(null); }); }";
     fn js_stream_has_audio(s: u32) -> u32 = "(s) => G.get(s).getAudioTracks().length ? 1 : 0";
     fn js_stream_stop(s: u32) = "(s) => G.get(s).getTracks().forEach((t) => t.stop())";
